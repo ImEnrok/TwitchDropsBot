@@ -1042,4 +1042,318 @@ public class InventoryViewBuilderTests
         Assert.Equal("earned-a", items[5].Id);
         Assert.Equal("earned-z", items[6].Id);
     }
+
+    [Fact]
+    public void Build_InProgressDrop_AccountLinkRequiredAndNotConnected_PopulatesLinkMetadata()
+    {
+        var campaign = new DropCampaign
+        {
+            Id = "campaign-link",
+            Name = "Link Campaign",
+            Game = new Game { DisplayName = "Game" },
+            AccountLinkURL = "https://www.twitch.tv/settings/connections",
+            DetailsURL = "https://example.test/details",
+            Self = new DropCampaignSelfEdge { IsAccountConnected = false },
+            TimeBasedDrops = new List<TimeBasedDrop>
+            {
+                new()
+                {
+                    Id = "drop-link",
+                    Name = "Drop",
+                    RequiredMinutesWatched = 10,
+                    BenefitEdges = new List<DropBenefitEdge>()
+                }
+            }
+        };
+        var inventory = new Inventory
+        {
+            DropCampaignsInProgress = new List<DropCampaign> { campaign }
+        };
+
+        var item = Assert.Single(InventoryViewBuilder.Build(inventory));
+
+        Assert.False(item.IsAccountConnected);
+        Assert.True(item.NeedsAccountLink);
+        Assert.Equal("https://www.twitch.tv/settings/connections", item.AccountLinkURL);
+        Assert.Equal("https://example.test/details", item.DetailsURL);
+    }
+
+    [Fact]
+    public void Build_InProgressDrop_AccountLinkRequiredAndConnected_DoesNotNeedLink()
+    {
+        var campaign = new DropCampaign
+        {
+            Id = "campaign-linked",
+            Name = "Linked Campaign",
+            Game = new Game { DisplayName = "Game" },
+            AccountLinkURL = "https://www.twitch.tv/settings/connections",
+            DetailsURL = "https://example.test/details",
+            Self = new DropCampaignSelfEdge { IsAccountConnected = true },
+            TimeBasedDrops = new List<TimeBasedDrop>
+            {
+                new()
+                {
+                    Id = "drop-linked",
+                    Name = "Drop",
+                    RequiredMinutesWatched = 10,
+                    BenefitEdges = new List<DropBenefitEdge>()
+                }
+            }
+        };
+        var inventory = new Inventory
+        {
+            DropCampaignsInProgress = new List<DropCampaign> { campaign }
+        };
+
+        var item = Assert.Single(InventoryViewBuilder.Build(inventory));
+
+        Assert.True(item.IsAccountConnected);
+        Assert.False(item.NeedsAccountLink);
+        Assert.Equal("https://www.twitch.tv/settings/connections", item.AccountLinkURL);
+        Assert.Equal("https://example.test/details", item.DetailsURL);
+    }
+
+    [Fact]
+    public void Build_InProgressDrop_AccountLinkRequiredWithoutSelf_NeedsLinkAndConnectionIsNull()
+    {
+        var campaign = new DropCampaign
+        {
+            Id = "campaign-no-self",
+            Name = "No Self Campaign",
+            Game = new Game { DisplayName = "Game" },
+            AccountLinkURL = "https://example.test/link",
+            Self = null,
+            TimeBasedDrops = new List<TimeBasedDrop>
+            {
+                new()
+                {
+                    Id = "drop-no-self",
+                    Name = "Drop",
+                    RequiredMinutesWatched = 10,
+                    BenefitEdges = new List<DropBenefitEdge>()
+                }
+            }
+        };
+        var inventory = new Inventory
+        {
+            DropCampaignsInProgress = new List<DropCampaign> { campaign }
+        };
+
+        var item = Assert.Single(InventoryViewBuilder.Build(inventory));
+
+        Assert.Null(item.IsAccountConnected);
+        Assert.True(item.NeedsAccountLink);
+        Assert.Equal("https://example.test/link", item.AccountLinkURL);
+    }
+
+    [Fact]
+    public void Build_InProgressDrop_NoAccountLinkRequired_DoesNotNeedLink()
+    {
+        var campaign = new DropCampaign
+        {
+            Id = "campaign-no-link",
+            Name = "No Link Campaign",
+            Game = new Game { DisplayName = "Game" },
+            AccountLinkURL = "https://twitch.tv/",
+            Self = new DropCampaignSelfEdge { IsAccountConnected = false },
+            TimeBasedDrops = new List<TimeBasedDrop>
+            {
+                new()
+                {
+                    Id = "drop-no-link",
+                    Name = "Drop",
+                    RequiredMinutesWatched = 10,
+                    BenefitEdges = new List<DropBenefitEdge>()
+                }
+            }
+        };
+        var inventory = new Inventory
+        {
+            DropCampaignsInProgress = new List<DropCampaign> { campaign }
+        };
+
+        var item = Assert.Single(InventoryViewBuilder.Build(inventory));
+
+        Assert.False(item.IsAccountConnected);
+        Assert.False(item.NeedsAccountLink);
+    }
+
+    [Fact]
+    public void Build_CampaignLevelInProgressItem_PopulatesLinkMetadata()
+    {
+        var campaign = new DropCampaign
+        {
+            Id = "campaign-level-link",
+            Name = "Campaign Level Link",
+            Game = new Game { DisplayName = "Game" },
+            AccountLinkURL = "https://www.twitch.tv/settings/connections",
+            DetailsURL = "https://example.test/campaign",
+            Self = new DropCampaignSelfEdge { IsAccountConnected = false },
+            TimeBasedDrops = new List<TimeBasedDrop>()
+        };
+        var inventory = new Inventory
+        {
+            DropCampaignsInProgress = new List<DropCampaign> { campaign }
+        };
+
+        var item = Assert.Single(InventoryViewBuilder.Build(inventory));
+
+        Assert.True(item.IsCampaignLevel);
+        Assert.False(item.IsAccountConnected);
+        Assert.True(item.NeedsAccountLink);
+        Assert.Equal("https://www.twitch.tv/settings/connections", item.AccountLinkURL);
+        Assert.Equal("https://example.test/campaign", item.DetailsURL);
+    }
+
+    [Fact]
+    public void Build_EarnedAndGameEventItems_KeepDefaultLinkMetadata()
+    {
+        var inventory = new Inventory
+        {
+            EarnedDropRewards = new EarnedDropRewardConnection
+            {
+                Edges = new List<EarnedDropRewardEdge>
+                {
+                    new()
+                    {
+                        Node = new EarnedDropReward
+                        {
+                            Id = "earned-meta",
+                            Status = "CLAIMED",
+                            Item = new DropsReward { Name = "Earned Reward" },
+                            Campaign = new DropsCampaign
+                            {
+                                Id = "earned-meta-campaign",
+                                Name = "Campaign",
+                                Game = new Game { DisplayName = "Game" }
+                            }
+                        }
+                    }
+                }
+            },
+            GameEventDropsConnection = new UserDropRewardConnection
+            {
+                Edges = new List<UserDropRewardEdge>
+                {
+                    new()
+                    {
+                        Node = new UserDropReward
+                        {
+                            Id = "event-meta",
+                            Name = "Event Drop",
+                            IsConnected = true,
+                            TotalCount = 1
+                        }
+                    }
+                }
+            }
+        };
+
+        var items = InventoryViewBuilder.Build(inventory);
+
+        Assert.Equal(2, items.Count);
+        Assert.All(items, item =>
+        {
+            Assert.Null(item.IsAccountConnected);
+            Assert.False(item.NeedsAccountLink);
+            Assert.Null(item.AccountLinkURL);
+            Assert.Null(item.DetailsURL);
+        });
+    }
+
+    [Fact]
+    public void CountCampaigns_MultipleDropsOfOneCampaign_CountsOneCampaignAndAllDrops()
+    {
+        var items = new[]
+        {
+            new InventoryViewItem { Id = "d1", CampaignId = "camp-1", CampaignName = "Campaign", Section = InventoryViewSection.InProgress },
+            new InventoryViewItem { Id = "d2", CampaignId = "camp-1", CampaignName = "Campaign", Section = InventoryViewSection.InProgress },
+            new InventoryViewItem { Id = "d3", CampaignId = "camp-1", CampaignName = "Campaign", Section = InventoryViewSection.InProgress }
+        };
+
+        Assert.Equal(1, InventoryViewBuilder.CountCampaigns(items, InventoryViewSection.InProgress));
+        Assert.Equal(3, InventoryViewBuilder.CountDrops(items, InventoryViewSection.InProgress));
+    }
+
+    [Fact]
+    public void CountCampaigns_NullEmptyOrNullElements_ReturnsZero()
+    {
+        Assert.Equal(0, InventoryViewBuilder.CountCampaigns(Array.Empty<InventoryViewItem>(), InventoryViewSection.InProgress));
+        Assert.Equal(0, InventoryViewBuilder.CountCampaigns(null!, InventoryViewSection.InProgress));
+        Assert.Equal(0, InventoryViewBuilder.CountCampaigns(new InventoryViewItem[] { null! }, InventoryViewSection.Earned));
+        Assert.Equal(0, InventoryViewBuilder.CountDrops(Array.Empty<InventoryViewItem>(), InventoryViewSection.Earned));
+        Assert.Equal(0, InventoryViewBuilder.CountDrops(null!, InventoryViewSection.Earned));
+        Assert.Equal(0, InventoryViewBuilder.CountDrops(new InventoryViewItem[] { null! }, InventoryViewSection.InProgress));
+    }
+
+    [Fact]
+    public void CountCampaigns_DuplicateIdsWithDifferentCasing_CountsOnce()
+    {
+        var items = new[]
+        {
+            new InventoryViewItem { Id = "d1", CampaignId = "Camp-ABC", Section = InventoryViewSection.InProgress },
+            new InventoryViewItem { Id = "d2", CampaignId = "camp-abc", Section = InventoryViewSection.InProgress }
+        };
+
+        Assert.Equal(1, InventoryViewBuilder.CountCampaigns(items, InventoryViewSection.InProgress));
+        Assert.Equal(2, InventoryViewBuilder.CountDrops(items, InventoryViewSection.InProgress));
+    }
+
+    [Fact]
+    public void CountCampaigns_MissingOrWhitespaceCampaignId_UsesCaseInsensitiveNameFallback()
+    {
+        var items = new[]
+        {
+            new InventoryViewItem { Id = "d1", CampaignId = null, CampaignName = "Alpha Campaign", Section = InventoryViewSection.InProgress },
+            new InventoryViewItem { Id = "d2", CampaignId = "", CampaignName = "alpha campaign", Section = InventoryViewSection.InProgress },
+            new InventoryViewItem { Id = "d3", CampaignId = "   ", CampaignName = "ALPHA CAMPAIGN", Section = InventoryViewSection.InProgress },
+            new InventoryViewItem { Id = "d4", CampaignId = null, CampaignName = "Beta Campaign", Section = InventoryViewSection.InProgress }
+        };
+
+        Assert.Equal(2, InventoryViewBuilder.CountCampaigns(items, InventoryViewSection.InProgress));
+        Assert.Equal(4, InventoryViewBuilder.CountDrops(items, InventoryViewSection.InProgress));
+    }
+
+    [Fact]
+    public void CountCampaigns_IdKeyAndNameFallbackKey_DoNotCollide()
+    {
+        var items = new[]
+        {
+            new InventoryViewItem { Id = "d1", CampaignId = "same", CampaignName = "Same", Section = InventoryViewSection.InProgress },
+            new InventoryViewItem { Id = "d2", CampaignId = null, CampaignName = "same", Section = InventoryViewSection.InProgress }
+        };
+
+        Assert.Equal(2, InventoryViewBuilder.CountCampaigns(items, InventoryViewSection.InProgress));
+    }
+
+    [Fact]
+    public void CountCampaigns_CampaignLevelItemCountsAsCampaignButNotAsDrop()
+    {
+        var items = new[]
+        {
+            new InventoryViewItem { Id = "camp-1", CampaignId = "camp-1", Section = InventoryViewSection.InProgress, IsCampaignLevel = true },
+            new InventoryViewItem { Id = "d1", CampaignId = "camp-1", Section = InventoryViewSection.InProgress },
+            new InventoryViewItem { Id = "d2", CampaignId = "camp-2", Section = InventoryViewSection.InProgress }
+        };
+
+        Assert.Equal(2, InventoryViewBuilder.CountCampaigns(items, InventoryViewSection.InProgress));
+        Assert.Equal(2, InventoryViewBuilder.CountDrops(items, InventoryViewSection.InProgress));
+    }
+
+    [Fact]
+    public void CountCampaigns_AndCountDrops_OnlyIncludeRequestedSection()
+    {
+        var items = new[]
+        {
+            new InventoryViewItem { Id = "d1", CampaignId = "camp-in-progress", Section = InventoryViewSection.InProgress },
+            new InventoryViewItem { Id = "e1", CampaignId = "camp-earned-1", Section = InventoryViewSection.Earned },
+            new InventoryViewItem { Id = "e2", CampaignId = "camp-earned-1", Section = InventoryViewSection.Earned },
+            new InventoryViewItem { Id = "e3", CampaignId = "camp-earned-2", Section = InventoryViewSection.Earned, IsCampaignLevel = true }
+        };
+
+        Assert.Equal(1, InventoryViewBuilder.CountCampaigns(items, InventoryViewSection.InProgress));
+        Assert.Equal(1, InventoryViewBuilder.CountDrops(items, InventoryViewSection.InProgress));
+        Assert.Equal(2, InventoryViewBuilder.CountCampaigns(items, InventoryViewSection.Earned));
+        Assert.Equal(2, InventoryViewBuilder.CountDrops(items, InventoryViewSection.Earned));
+    }
 }

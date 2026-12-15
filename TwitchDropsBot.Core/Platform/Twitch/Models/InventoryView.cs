@@ -23,6 +23,10 @@ public sealed class InventoryViewItem
     public DateTime? LastAwardedAt { get; init; }
     public string? ImageUrl { get; init; }
     public string? GameImageUrl { get; init; }
+    public bool? IsAccountConnected { get; init; }
+    public bool NeedsAccountLink { get; init; }
+    public string? AccountLinkURL { get; init; }
+    public string? DetailsURL { get; init; }
     public string StatusText { get; init; } = string.Empty;
 }
 
@@ -53,6 +57,52 @@ public static class InventoryViewBuilder
             .ToList();
     }
 
+    public static int CountCampaigns(IEnumerable<InventoryViewItem>? items, InventoryViewSection section)
+    {
+        if (items is null)
+        {
+            return 0;
+        }
+
+        var campaignKeys = new HashSet<string>(NameComparer);
+        foreach (var item in items)
+        {
+            if (item is null || item.Section != section)
+            {
+                continue;
+            }
+
+            var campaignId = item.CampaignId;
+            var key = !string.IsNullOrWhiteSpace(campaignId)
+                ? campaignId.Trim()
+                : $"name:{(item.CampaignName ?? string.Empty).Trim()}";
+            campaignKeys.Add(key);
+        }
+
+        return campaignKeys.Count;
+    }
+
+    public static int CountDrops(IEnumerable<InventoryViewItem>? items, InventoryViewSection section)
+    {
+        if (items is null)
+        {
+            return 0;
+        }
+
+        var count = 0;
+        foreach (var item in items)
+        {
+            if (item is null || item.Section != section || item.IsCampaignLevel)
+            {
+                continue;
+            }
+
+            count++;
+        }
+
+        return count;
+    }
+
     private static void AddInProgressItems(Inventory inventory, List<InventoryViewItem> items)
     {
         var campaigns = inventory.DropCampaignsInProgress;
@@ -74,6 +124,10 @@ public static class InventoryViewBuilder
             var campaignName = FirstNonEmpty(campaign.Name) ?? "Unknown campaign";
             var campaignId = FirstNonEmpty(campaign.Id);
             var endsAt = campaign.EndAt ?? campaign.EndsAt;
+            var isAccountConnected = campaign.Self?.IsAccountConnected;
+            var needsAccountLink = campaign.RequiresAccountLink() && isAccountConnected != true;
+            var accountLinkUrl = FirstNonEmpty(campaign.AccountLinkURL);
+            var detailsUrl = FirstNonEmpty(campaign.DetailsURL);
 
             var drops = campaign.TimeBasedDrops;
             if (drops is null || drops.All(drop => drop is null))
@@ -91,6 +145,10 @@ public static class InventoryViewBuilder
                     EndsAt = endsAt,
                     ImageUrl = gameImageUrl,
                     GameImageUrl = gameImageUrl,
+                    IsAccountConnected = isAccountConnected,
+                    NeedsAccountLink = needsAccountLink,
+                    AccountLinkURL = accountLinkUrl,
+                    DetailsURL = detailsUrl,
                     StatusText = "Campaign in progress"
                 });
                 continue;
@@ -126,6 +184,10 @@ public static class InventoryViewBuilder
                     EndsAt = endsAt,
                     ImageUrl = FirstNonEmpty(benefit?.ImageAssetURL) ?? gameImageUrl,
                     GameImageUrl = gameImageUrl,
+                    IsAccountConnected = isAccountConnected,
+                    NeedsAccountLink = needsAccountLink,
+                    AccountLinkURL = accountLinkUrl,
+                    DetailsURL = detailsUrl,
                     StatusText = BuildInProgressStatus(isClaimed, currentMinutes, requiredMinutes)
                 });
             }
