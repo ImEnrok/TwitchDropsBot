@@ -91,6 +91,7 @@ namespace TwitchDropsBot.WinForms
         public TwitchUserTab(TwitchUser twitchUser)
         {
             InitializeComponent();
+            ApplyLocalization();
 
             this.twitchUser = twitchUser;
 
@@ -148,6 +149,24 @@ namespace TwitchDropsBot.WinForms
 
         private static string L(string key, params object[] args) => LocalizationService.T(key, args);
 
+        private void ApplyLocalization()
+        {
+            if (Bot != null && !Bot.IsDisposed)
+            {
+                Bot.Text = L("tab.group.bot");
+            }
+
+            if (ReloadButton != null && !ReloadButton.IsDisposed)
+            {
+                ReloadButton.Text = L("tab.button.reload");
+            }
+
+            if (groupBox2 != null && !groupBox2.IsDisposed)
+            {
+                groupBox2.Text = L("tab.inventory.group");
+            }
+        }
+
         /// <summary>
         /// Re-applies theme colors and the current UI language without reloading inventory data.
         /// </summary>
@@ -194,6 +213,8 @@ namespace TwitchDropsBot.WinForms
 
             try
             {
+                ApplyLocalization();
+
                 if (inventorySearchBox != null && !inventorySearchBox.IsDisposed)
                 {
                     inventorySearchBox.PlaceholderText = L("tab.search.placeholder");
