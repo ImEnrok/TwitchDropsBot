@@ -390,6 +390,10 @@ public class TwitchBot : BaseBot<TwitchUser>
                 inventory.EarnedDropRewards?.Edges?.Count ?? 0);
             return InventoryRefreshResult.Ok();
         }
+        catch (OperationCanceledException) when (RunCancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
             Logger.LogError(ex, "Failed to refresh inventory");
@@ -406,6 +410,8 @@ public class TwitchBot : BaseBot<TwitchUser>
     // Inventory and can be farmed normally afterwards.
     private async Task<AbstractCampaign?> TrySeedCampaignForGameAsync(string gameName)
     {
+        RunCancellationToken.ThrowIfCancellationRequested();
+
         try
         {
             var game = await BotUser.TwitchRepository.FetchGameByNameAsync(gameName);
@@ -434,6 +440,8 @@ public class TwitchBot : BaseBot<TwitchUser>
 
             foreach (var broadcaster in topBroadcasters)
             {
+                RunCancellationToken.ThrowIfCancellationRequested();
+
                 try
                 {
                     // Only seed channels that actually offer a (non-reward) drop campaign
@@ -455,12 +463,14 @@ public class TwitchBot : BaseBot<TwitchUser>
 
                     for (var i = 0; i < 3; i++)
                     {
+                        RunCancellationToken.ThrowIfCancellationRequested();
                         await BotUser.WatchManager.WatchStreamAsync(broadcaster, game);
-                        await Task.Delay(TimeSpan.FromSeconds(35));
+                        await Task.Delay(TimeSpan.FromSeconds(35), RunCancellationToken);
                     }
 
+                    RunCancellationToken.ThrowIfCancellationRequested();
                     BotUser.WatchManager.Close();
-                    await Task.Delay(TimeSpan.FromSeconds(10));
+                    await Task.Delay(TimeSpan.FromSeconds(10), RunCancellationToken);
 
                     var inventory = await BotUser.TwitchRepository.FetchInventoryDropsAsync();
 
@@ -489,6 +499,11 @@ public class TwitchBot : BaseBot<TwitchUser>
                 }
             }
         }
+        catch (OperationCanceledException) when (RunCancellationToken.IsCancellationRequested)
+        {
+            BotUser.WatchManager.Close();
+            throw;
+        }
         catch (Exception ex)
         {
             Logger.LogError(ex, "Failed to seed a campaign for {gameName}", gameName);
@@ -504,6 +519,8 @@ public class TwitchBot : BaseBot<TwitchUser>
 
         foreach (var gameName in _gamesToCheck)
         {
+            RunCancellationToken.ThrowIfCancellationRequested();
+
             if ((DateTime.UtcNow - seedingStartedAt).TotalMinutes > 6)
             {
                 break;
@@ -545,6 +562,7 @@ public class TwitchBot : BaseBot<TwitchUser>
 
         foreach (var gameName in missingGames)
         {
+            RunCancellationToken.ThrowIfCancellationRequested();
             var gameKey = gameName.Trim();
 
             if (_discoveryGameChecks.TryGetValue(gameKey, out var lastCheck) &&
@@ -606,6 +624,10 @@ public class TwitchBot : BaseBot<TwitchUser>
             var campaignsProgress = await BotUser.TwitchRepository.FetchDropCampaignsProgressAsync(broadcaster);
             return campaignsProgress.FirstOrDefault(x => x.Id == campaign.Id);
         }
+        catch (OperationCanceledException) when (RunCancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
             Logger.LogError(ex, "Error fetching campaign progress");
@@ -634,6 +656,10 @@ public class TwitchBot : BaseBot<TwitchUser>
                     });
                 }
             }
+        }
+        catch (OperationCanceledException) when (RunCancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -672,6 +698,8 @@ public class TwitchBot : BaseBot<TwitchUser>
     // briefly so Twitch registers the campaign, then re-check its progress.
     private async Task<DropsRewardGroup?> TryStartCampaignAsync(User broadcaster, AbstractCampaign campaign)
     {
+        RunCancellationToken.ThrowIfCancellationRequested();
+
         try
         {
             Logger.LogInformation(
@@ -680,12 +708,14 @@ public class TwitchBot : BaseBot<TwitchUser>
 
             for (var i = 0; i < 3; i++)
             {
+                RunCancellationToken.ThrowIfCancellationRequested();
                 await BotUser.WatchManager.WatchStreamAsync(broadcaster, campaign.Game);
-                await Task.Delay(TimeSpan.FromSeconds(35));
+                await Task.Delay(TimeSpan.FromSeconds(35), RunCancellationToken);
             }
 
+            RunCancellationToken.ThrowIfCancellationRequested();
             BotUser.WatchManager.Close();
-            await Task.Delay(TimeSpan.FromSeconds(10));
+            await Task.Delay(TimeSpan.FromSeconds(10), RunCancellationToken);
 
             var rewardGroup = await CheckDropProgress(broadcaster, campaign);
 
@@ -697,6 +727,11 @@ public class TwitchBot : BaseBot<TwitchUser>
             }
 
             return rewardGroup;
+        }
+        catch (OperationCanceledException) when (RunCancellationToken.IsCancellationRequested)
+        {
+            BotUser.WatchManager.Close();
+            throw;
         }
         catch (System.Exception ex)
         {
@@ -723,10 +758,17 @@ public class TwitchBot : BaseBot<TwitchUser>
                (minutes ?? requiredMinutesToWatch) ||
                dropCurrentSession.RequiredMinutesWatched == 0) // While all the drops are not claimed
         {
+            RunCancellationToken.ThrowIfCancellationRequested();
+
             try
             {
                 await BotUser.WatchManager
                     .WatchStreamAsync(broadcaster, campaign.Game); // If not live, it will throw a 404 error    
+            }
+            catch (OperationCanceledException) when (RunCancellationToken.IsCancellationRequested)
+            {
+                BotUser.WatchManager.Close();
+                throw;
             }
             catch (System.Exception ex)
             {
@@ -752,6 +794,10 @@ public class TwitchBot : BaseBot<TwitchUser>
                 BotUser.CurrentDropCurrentSession = dropCurrentSession;
                 BotUser.CurrentMinutesWatched = dropCurrentSession.CurrentMinutesWatched;
                 BotUser.RequiredMinutesWatched = dropCurrentSession.RequiredMinutesWatched;
+            }
+            catch (OperationCanceledException) when (RunCancellationToken.IsCancellationRequested)
+            {
+                throw;
             }
             catch (System.Exception ex)
             {
@@ -855,10 +901,17 @@ public class TwitchBot : BaseBot<TwitchUser>
 
         while (minuteWatched <= requiredMinutesToWatch)
         {
+            RunCancellationToken.ThrowIfCancellationRequested();
+
             try
             {
                 await BotUser.WatchManager
                     .WatchStreamAsync(broadcaster, campaign.Game); // If not live, it will throw a 404 error    
+            }
+            catch (OperationCanceledException) when (RunCancellationToken.IsCancellationRequested)
+            {
+                BotUser.WatchManager.Close();
+                throw;
             }
             catch (System.Exception ex)
             {
@@ -882,6 +935,10 @@ public class TwitchBot : BaseBot<TwitchUser>
                 }
 
                 // BotUser.CurrentDropCurrentSession = dropCurrentSession;
+            }
+            catch (OperationCanceledException) when (RunCancellationToken.IsCancellationRequested)
+            {
+                throw;
             }
             catch (System.Exception ex)
             {
@@ -997,6 +1054,8 @@ public class TwitchBot : BaseBot<TwitchUser>
 
         foreach (var campaign in campaigns.ToList())
         {
+            RunCancellationToken.ThrowIfCancellationRequested();
+
             if (campaign.Game is null)
             {
                 Logger.LogInformation("Skipping campaign {campaign.Name} because game is null.", campaign.Name);
@@ -1041,6 +1100,10 @@ public class TwitchBot : BaseBot<TwitchUser>
                     campaigns.Remove(campaign);
                     continue;
                 }
+            }
+            catch (OperationCanceledException) when (RunCancellationToken.IsCancellationRequested)
+            {
+                throw;
             }
             catch (System.Exception e)
             {
@@ -1088,6 +1151,8 @@ public class TwitchBot : BaseBot<TwitchUser>
 
                 foreach (var channelGroup in channelGroups)
                 {
+                    RunCancellationToken.ThrowIfCancellationRequested();
+
                     var tempBroadcasters = await BotUser.TwitchRepository.FetchStreamInformationAsync(channelGroup);
 
                     if (tempBroadcasters is null)
@@ -1123,7 +1188,7 @@ public class TwitchBot : BaseBot<TwitchUser>
                             Logger.LogInformation(
                                 "No live broadcaster found in this group of channels. trying next group... ({currentGroup}/{channelGroups.Count})",
                                 (channelGroups.IndexOf(channelGroup) + 1), channelGroups.Count);
-                            await Task.Delay(TimeSpan.FromSeconds(2));
+                            await Task.Delay(TimeSpan.FromSeconds(2), RunCancellationToken);
                         }
 
                         continue;
@@ -1153,6 +1218,8 @@ public class TwitchBot : BaseBot<TwitchUser>
             {
                 foreach (var candidate in game.Streams.Edges)
                 {
+                    RunCancellationToken.ThrowIfCancellationRequested();
+
                     var candidateBroadcaster = candidate.Node?.Broadcaster;
 
                     if (candidateBroadcaster is null)
@@ -1207,6 +1274,8 @@ public class TwitchBot : BaseBot<TwitchUser>
         // For every timebased drop, check if it is claimed
         foreach (var claimableDrop in plan.Drops)
         {
+            RunCancellationToken.ThrowIfCancellationRequested();
+
             var dropCampaignInProgress = claimableDrop.Campaign;
             var timeBasedDrop = claimableDrop.Drop;
             var dropSelf = timeBasedDrop.Self;
@@ -1234,6 +1303,10 @@ public class TwitchBot : BaseBot<TwitchUser>
                     await NotificationService.SendClaimNotification(BotUser, gameName, dropCampaignInProgress.Name, itemName, itemImage, uniqueKey, isLastDrop: isLastDrop);
                 }
             }
+            catch (OperationCanceledException) when (RunCancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
             catch (Exception e)
             {
                 Logger.LogError(e, $"Failed to claim drop {itemName} for campaign {dropCampaignInProgress.Name}.");
@@ -1242,12 +1315,14 @@ public class TwitchBot : BaseBot<TwitchUser>
             }
             finally
             {
-                await Task.Delay(TimeSpan.FromSeconds(20));
+                await Task.Delay(TimeSpan.FromSeconds(20), RunCancellationToken);
             }
         }
 
         foreach (var earnedDropReward in plan.EarnedRewards)
         {
+            RunCancellationToken.ThrowIfCancellationRequested();
+
             var rewardId = earnedDropReward.Id;
             var item = earnedDropReward.Item;
             var campaign = earnedDropReward.Campaign;
@@ -1283,6 +1358,10 @@ public class TwitchBot : BaseBot<TwitchUser>
                 var uniqueKey = $"twitch-{BotUser.Login}-{campaign.Id}";
                 await NotificationService.SendClaimNotification(BotUser, gameName, campaign.Name ?? "Unknown Campaign", itemName, itemImage, uniqueKey, rewardCampaignCode.Value);
             }
+            catch (OperationCanceledException) when (RunCancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
             catch (Exception e)
             {
                 _failedRewardCodeModals[rewardId] = DateTime.UtcNow;
@@ -1294,7 +1373,7 @@ public class TwitchBot : BaseBot<TwitchUser>
             }
             finally
             {
-                await Task.Delay(TimeSpan.FromSeconds(5));
+                await Task.Delay(TimeSpan.FromSeconds(5), RunCancellationToken);
             }
         }
     }

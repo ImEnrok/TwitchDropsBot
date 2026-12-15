@@ -107,6 +107,8 @@ public abstract class BaseBot<TUser> where TUser : BotUser
                 {
                     Logger.LogError(ex, "Twitch authentication failed for {Login}", BotUser.Login);
 
+                    // Close the watch session and clear progress before marking the final AuthRequired state.
+                    BotUser.Close();
                     BotUser.LastError = ex.Message;
                     BotUser.RetryAtUtc = null;
                     BotUser.StatusMessage = AuthRequiredStatusMessage;

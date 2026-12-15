@@ -170,6 +170,8 @@ namespace TwitchDropsBot.WinForms
                 {
                     case BotStatus.Idle:
                     case BotStatus.Seeking:
+                    case BotStatus.Error:
+                    case BotStatus.AuthRequired:
                         // reset every label
                         labelGame.Text = "Game : N/A";
                         labelDrop.Text = "Drop : N/A";
@@ -215,7 +217,7 @@ namespace TwitchDropsBot.WinForms
         {
             RunOnUiThreadSafe(() =>
             {
-                if (twitchUser.Status is BotStatus.Idle or BotStatus.Seeking)
+                if (twitchUser.Status is BotStatus.Idle or BotStatus.Seeking or BotStatus.Error or BotStatus.AuthRequired)
                 {
                     ResetProgressDisplay();
                     return;
@@ -901,7 +903,6 @@ namespace TwitchDropsBot.WinForms
             {
                 TryAppendLog("Reload requested");
                 await twitchUser.ReloadAsync();
-                TryAppendLog("Reload completed");
             }
             catch (Exception ex)
             {
