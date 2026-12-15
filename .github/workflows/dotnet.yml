@@ -1,49 +1,245 @@
-name: .NET
+name: Release
 
-on:
+"on":
   push:
     tags:
       - "*"
-    branches:
-      - main
-      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
-  release-console:
-    name: Release Console
-    uses: ./.github/workflows/publish.yml
-    strategy:
-      matrix:
-        targets: [linux-x64, win-x64]
-    with:
-      project_name: Console
-      project_path: TwitchDropsBot.Console/TwitchDropsBot.Console.csproj
-      framework: net8.0
-      os: ubuntu-latest
-      target: ${{ matrix.targets }}
+  test:
+    name: Test (Core)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
 
-  release-winforms:
-    name: Release WinForms
-    uses: ./.github/workflows/publish.yml
-    strategy:
-      matrix:
-        targets: [win-x64]
-    with:
-      project_name: WinForms
-      project_path: TwitchDropsBot.WinForms/TwitchDropsBot.WinForms.csproj
-      framework: net8.0-windows
-      os: windows-latest
-      target: ${{ matrix.targets }}
+      - name: Setup dotnet
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
 
-  release-gtk:
-    name: Release GTK
-    uses: ./.github/workflows/publish.yml
+      - name: Restore
+        run: dotnet restore TwitchDropsBot.Core.Tests/TwitchDropsBot.Core.Tests.csproj
+
+      - name: Build tests
+        run: dotnet build TwitchDropsBot.Core.Tests/TwitchDropsBot.Core.Tests.csproj --no-restore --nologo
+
+      - name: Test
+        run: dotnet test TwitchDropsBot.Core.Tests/TwitchDropsBot.Core.Tests.csproj --no-build --nologo -v minimal
+
+  build:
+    name: Build ${{ matrix.name }} (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
-        targets: [linux-x64, win-x64]
-    with:
-      project_name: GTK
-      project_path: TwitchDropsBot.GTK/TwitchDropsBot.GTK.csproj
-      framework: net8.0
-      os: ubuntu-latest
-      target: ${{ matrix.targets }}
+        include:
+          - name: Console
+            project: TwitchDropsBot.Console/TwitchDropsBot.Console.csproj
+            framework: net8.0
+            target: linux-x64
+            os: ubuntu-latest
+            package: tar.gz
+          - name: Console
+            project: TwitchDropsBot.Console/TwitchDropsBot.Console.csproj
+            framework: net8.0
+            target: win-x64
+            os: windows-latest
+            package: zip
+          - name: WinForms
+            project: TwitchDropsBot.WinForms/TwitchDropsBot.WinForms.csproj
+            framework: net8.0-windows
+            target: win-x64
+            os: windows-latest
+            package: zip
+          - name: GTK
+            project: TwitchDropsBot.GTK/TwitchDropsBot.GTK.csproj
+            framework: net8.0
+            target: linux-x64
+            os: ubuntu-latest
+            package: tar.gz
+          - name: GTK
+            project: TwitchDropsBot.GTK/TwitchDropsBot.GTK.csproj
+            framework: net8.0
+            target: win-x64
+            os: ubuntu-latest
+            package: zip
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup dotnet
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Resolve release tag
+        id: tag
+        shell: bash
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            tag="${GITHUB_REF_NAME}"
+            is_prerelease="false"
+          else
+            tag="dev-$(git rev-parse --short HEAD)"
+            is_prerelease="true"
+          fi
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${is_prerelease}" >> "$GITHUB_OUTPUT"
+          echo "Resolved tag: ${tag} (prerelease: ${is_prerelease})"
+
+      - name: Download msquic for Linux
+        if: matrix.target == 'linux-x64'
+        shell: bash
+        run: |
+          curl -sSL "https://github.com/microsoft/msquic/releases/download/v2.4.10/msquic_linux_x64_Release_openssl3.zip" \
+            -o /tmp/msquic-linux.zip
+          mkdir -p /tmp/msquic-linux
+          unzip -o /tmp/msquic-linux.zip -d /tmp/msquic-linux
+
+      - name: Build and publish ${{ matrix.name }}
+        shell: bash
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          release_name="TwitchDropsBot-${{ matrix.name }}-${{ matrix.target }}-${TAG}"
+          dotnet publish ${{ matrix.project }} \
+            -f ${{ matrix.framework }} \
+            -r ${{ matrix.target }} \
+            -p:PublishSingleFile=true \
+            -p:IncludeNativeLibrariesForSelfExtract=true \
+            -c Release \
+            -o "$release_name"
+
+      - name: Bundle msquic native libs (Linux)
+        if: matrix.target == 'linux-x64'
+        shell: bash
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          release_name="TwitchDropsBot-${{ matrix.name }}-${{ matrix.target }}-${TAG}"
+          so_file=$(ls /tmp/msquic-linux/bin/libmsquic.so.* 2>/dev/null | grep -v lttng | head -1 || true)
+          if [ -n "$so_file" ]; then
+            cp "$so_file" "$release_name/libmsquic.so"
+            echo "Copied $so_file -> $release_name/libmsquic.so"
+          else
+            echo "No libmsquic.so found in /tmp/msquic-linux/"
+          fi
+
+          sudo apt-get update -qq && sudo apt-get install -y -qq libxdp1 patchelf 2>/dev/null || true
+          cp /usr/lib/x86_64-linux-gnu/libxdp* "$release_name/" 2>/dev/null || echo "No libxdp found"
+          patchelf --set-rpath '$ORIGIN' "$release_name/libmsquic.so" 2>/dev/null || echo "patchelf failed"
+
+      - name: Bundle msquic native libs (Windows)
+        if: matrix.target == 'win-x64'
+        shell: bash
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          release_name="TwitchDropsBot-${{ matrix.name }}-${{ matrix.target }}-${TAG}"
+          curl -sSL "https://github.com/microsoft/msquic/releases/download/v2.4.10/msquic_windows_x64_Release_schannel.zip" \
+            -o /tmp/msquic-win.zip
+          unzip -o /tmp/msquic-win.zip -d /tmp/msquic-win/
+          cp /tmp/msquic-win/bin/msquic.dll "$release_name/" 2>/dev/null || echo "msquic.dll not found in zip"
+          ls -la "$release_name/msquic.dll" || true
+
+      - name: Package for Windows
+        if: matrix.package == 'zip'
+        shell: bash
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          release_name="TwitchDropsBot-${{ matrix.name }}-${{ matrix.target }}-${TAG}"
+          7z a -tzip "${release_name}.zip" "./${release_name}/*"
+          rm -r "$release_name"
+
+      - name: Package for Unix
+        if: matrix.package == 'tar.gz'
+        shell: bash
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          release_name="TwitchDropsBot-${{ matrix.name }}-${{ matrix.target }}-${TAG}"
+          tar czf "${release_name}.tar.gz" "$release_name"
+          rm -r "$release_name"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TwitchDropsBot-${{ matrix.name }}-${{ matrix.target }}-${{ steps.tag.outputs.tag }}
+          path: TwitchDropsBot-${{ matrix.name }}-${{ matrix.target }}-${{ steps.tag.outputs.tag }}.${{ matrix.package }}
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Publish release
+    runs-on: ubuntu-latest
+    needs: [test, build]
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve release metadata
+        id: meta
+        shell: bash
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            tag="${GITHUB_REF_NAME}"
+            prerelease="false"
+            release_name="${tag}"
+          else
+            tag="dev-$(git rev-parse --short HEAD)"
+            prerelease="true"
+            release_name="Dev Build ${tag}"
+          fi
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${prerelease}" >> "$GITHUB_OUTPUT"
+          echo "release_name=${release_name}" >> "$GITHUB_OUTPUT"
+          echo "Release tag: ${tag} (prerelease: ${prerelease})"
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          cd release-assets
+          rm -f SHA256SUMS.txt
+          find . -maxdepth 1 -type f ! -name SHA256SUMS.txt -printf '%P\n' | sort | xargs -r sha256sum > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          ls -la
+
+      - name: Create GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: ${{ steps.meta.outputs.release_name }}
+          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
+          target_commitish: ${{ github.sha }}
+          generate_release_notes: true
+          body: |
+            Automated build of TwitchDropsBot ${{ steps.meta.outputs.tag }}.
+
+            Assets include Console, WinForms and GTK packages for Windows and Linux.
+            SHA256SUMS.txt contains SHA-256 checksums for every archive.
+
+            The Windows app can check for updates and install a verified package from Settings > Updates.
+          files: |
+            release-assets/*
+          fail_on_unmatched_files: true
+          draft: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

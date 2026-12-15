@@ -36,6 +36,7 @@ namespace TwitchDropsBot.WinForms
         private NotificationService _notificationService;
         private LaunchArguments _launchArguments;
         private UiStateStore _uiStateStore;
+        private readonly UpdateService _updateService;
         private readonly List<TwitchUser> _twitchUsers = new();
         private readonly Dictionary<TabPage, TwitchUserTab> _twitchUserTabs = new();
         private bool _initializing;
@@ -81,6 +82,7 @@ namespace TwitchDropsBot.WinForms
             _notificationService = notificationService;
             _launchArguments = launchArguments ?? new LaunchArguments(false);
             _uiStateStore = new UiStateStore(ConfigPathHelper.GetUiStateFilePath());
+            _updateService = new UpdateService(_logger);
 
             try
             {
@@ -1264,7 +1266,62 @@ namespace TwitchDropsBot.WinForms
             {
                 _exitRequested = true;
                 Close();
+                return;
             }
+
+            StartStartupUpdateCheck();
+        }
+
+        private void StartStartupUpdateCheck()
+        {
+            bool checkEnabled;
+            try
+            {
+                checkEnabled = _settingsManager.Read().CheckForUpdatesOnStartup;
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogDebug(ex, "Unable to read update check preference");
+                return;
+            }
+
+            if (!checkEnabled)
+                return;
+
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    var info = await _updateService.CheckAsync().ConfigureAwait(false);
+                    if (info is null || !info.IsNewer)
+                        return;
+                    if (IsDisposed || Disposing || !IsHandleCreated)
+                        return;
+
+                    void ShowUpdateNotification()
+                    {
+                        if (IsDisposed || Disposing)
+                            return;
+
+                        var version = info.LatestVersion;
+                        var text = $"{version.Major}.{version.Minor}.{version.Build}";
+                        if (version.Revision > 0)
+                            text += "." + version.Revision;
+                        var message = string.Format(L("app.update.available"), "v" + text);
+                        ShowNotificationBalloon(L("app.update.title"), message);
+                        SetTransientStatus(message, 10);
+                    }
+
+                    if (InvokeRequired)
+                        BeginInvoke(new Action(ShowUpdateNotification));
+                    else
+                        ShowUpdateNotification();
+                }
+                catch (Exception ex)
+                {
+                    _logger?.LogDebug(ex, "Startup update check failed");
+                }
+            });
         }
 
         private void MainForm_FormClosing(object? sender, FormClosingEventArgs e)

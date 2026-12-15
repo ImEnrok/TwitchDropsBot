@@ -1,6 +1,6 @@
 name: Publish Docker image (GHCR)
 
-on:
+"on":
   push:
     tags:
       - "*"
@@ -11,6 +11,12 @@ on:
 permissions:
   contents: read
   packages: write
+
+# This workflow only publishes the container image.
+# GitHub Releases are created exclusively by the release workflow (dotnet.yml).
+concurrency:
+  group: publish-ghcr-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   IMAGE_NAME: ghcr.io/imenrok/twitchdropsbot

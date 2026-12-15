@@ -58,6 +58,17 @@ namespace TwitchDropsBot.WinForms
         private Button _fullBackupButton = null!;
         private Button _restoreFullBackupButton = null!;
 
+        private readonly UpdateService _updateService;
+        private Label _updateCurrentVersionLabel = null!;
+        private Label _updateStatusLabel = null!;
+        private Label _updateNotesLabel = null!;
+        private Button _checkForUpdatesButton = null!;
+        private Button _installUpdateButton = null!;
+        private Button _openReleasePageButton = null!;
+        private UpdateInfo? _availableUpdate;
+        private bool _updateCheckInProgress;
+        private bool _updateInstallInProgress;
+
         private readonly List<AccountItem> _accounts = new();
         private string? _currentAccountKey;
         private bool _suppressAccountEvents;
@@ -78,6 +89,7 @@ namespace TwitchDropsBot.WinForms
             _settings.TwitchSettings.TwitchUsers ??= new List<TwitchUserSettings>();
             _draft = SettingsDraft.FromSettings(_settings);
             _originalThemeMode = ThemeManager.ParseMode(_settings.Theme);
+            _updateService = new UpdateService(_logger);
 
             _errorProvider = new ErrorProvider(_components)
             {
@@ -176,6 +188,7 @@ namespace TwitchDropsBot.WinForms
             AddSection(BuildAvoidGamesSection());
             AddSection(BuildAccountsSection());
             AddSection(BuildBackupSection());
+            AddSection(BuildUpdatesSection());
             // Additional sections can be appended with AddSection(...).
 
             Controls.Add(_contentPanel);
@@ -613,6 +626,278 @@ namespace TwitchDropsBot.WinForms
             AddSpanRow(layout, hint);
 
             return CreateSectionGroup(L("settings.section.backup"), layout);
+        }
+
+        private GroupBox BuildUpdatesSection()
+        {
+            var layout = CreateRowsLayout();
+
+            _updateCurrentVersionLabel = new Label
+            {
+                Name = "updateCurrentVersionLabel",
+                Text = L("settings.update.currentVersion", _updateService.CurrentVersionText),
+                AutoSize = true
+            };
+            AddSpanRow(layout, _updateCurrentVersionLabel);
+
+            var buttonPanel = new FlowLayoutPanel
+            {
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Dock = DockStyle.Fill,
+                WrapContents = true,
+                Margin = new Padding(3)
+            };
+
+            _checkForUpdatesButton = new Button
+            {
+                Name = "checkForUpdatesButton",
+                Text = L("settings.update.check"),
+                AutoSize = true
+            };
+            _checkForUpdatesButton.Click += CheckForUpdatesButton_Click;
+
+            _installUpdateButton = new Button
+            {
+                Name = "installUpdateButton",
+                Text = L("settings.update.downloadAndInstall"),
+                AutoSize = true,
+                Visible = false
+            };
+            _installUpdateButton.Click += InstallUpdateButton_Click;
+            ThemeManager.SetAccent(_installUpdateButton);
+
+            _openReleasePageButton = new Button
+            {
+                Name = "openReleasePageButton",
+                Text = L("settings.update.openReleasePage"),
+                AutoSize = true
+            };
+            _openReleasePageButton.Click += OpenReleasePageButton_Click;
+
+            buttonPanel.Controls.Add(_checkForUpdatesButton);
+            buttonPanel.Controls.Add(_installUpdateButton);
+            buttonPanel.Controls.Add(_openReleasePageButton);
+            AddSpanRow(layout, buttonPanel, stretch: true);
+
+            _updateStatusLabel = new Label
+            {
+                Name = "updateStatusLabel",
+                Text = string.Empty,
+                AutoSize = true,
+                MaximumSize = new Size(700, 0)
+            };
+            AddSpanRow(layout, _updateStatusLabel);
+
+            _updateNotesLabel = new Label
+            {
+                Name = "updateNotesLabel",
+                Text = string.Empty,
+                AutoSize = true,
+                MaximumSize = new Size(700, 140),
+                Visible = false
+            };
+            AddSpanRow(layout, _updateNotesLabel);
+
+            return CreateSectionGroup(L("settings.section.updates"), layout);
+        }
+
+        private async void CheckForUpdatesButton_Click(object? sender, EventArgs e)
+        {
+            if (_updateCheckInProgress || _updateInstallInProgress)
+                return;
+
+            await RunUpdateCheckAsync(userInitiated: true);
+        }
+
+        private async Task RunUpdateCheckAsync(bool userInitiated)
+        {
+            if (_updateCheckInProgress)
+                return;
+
+            _updateCheckInProgress = true;
+            _availableUpdate = null;
+            _checkForUpdatesButton.Enabled = false;
+            _installUpdateButton.Visible = false;
+            _installUpdateButton.Enabled = false;
+            _updateNotesLabel.Visible = false;
+            _updateNotesLabel.Text = string.Empty;
+            _updateStatusLabel.Text = userInitiated ? L("settings.update.checking") : string.Empty;
+
+            try
+            {
+                var info = await _updateService.CheckAsync();
+                if (IsDisposed || Disposing)
+                    return;
+
+                if (info is not null && info.IsNewer)
+                {
+                    _availableUpdate = info;
+                    _updateStatusLabel.Text = L("settings.update.available", FormatUpdateVersion(info));
+
+                    var hasValidAsset = !string.IsNullOrWhiteSpace(info.DownloadUrl) &&
+                                        UpdateUrlSafety.IsAllowedDownloadUrl(info.DownloadUrl);
+                    _installUpdateButton.Enabled = hasValidAsset;
+                    _installUpdateButton.Visible = true;
+                    if (!hasValidAsset)
+                        _updateStatusLabel.Text += " " + L("settings.update.noAsset");
+
+                    var snippet = BuildNotesSnippet(info.Notes);
+                    if (!string.IsNullOrEmpty(snippet))
+                    {
+                        _updateNotesLabel.Text = L("settings.update.notes") + " " + snippet;
+                        _updateNotesLabel.Visible = true;
+                    }
+                }
+                else
+                {
+                    _updateStatusLabel.Text = L("settings.update.upToDate");
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogWarning(ex, "Update check failed");
+                if (IsDisposed || Disposing)
+                    return;
+
+                _updateStatusLabel.Text = L("settings.update.checkFailed");
+                if (userInitiated)
+                {
+                    MessageBox.Show(
+                        this,
+                        L("settings.update.checkFailed"),
+                        L("settings.section.updates"),
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Warning);
+                }
+            }
+            finally
+            {
+                _updateCheckInProgress = false;
+                if (!IsDisposed && !Disposing)
+                    _checkForUpdatesButton.Enabled = !_updateInstallInProgress;
+            }
+        }
+
+        private async void InstallUpdateButton_Click(object? sender, EventArgs e)
+        {
+            if (_updateInstallInProgress || _updateCheckInProgress)
+                return;
+
+            var info = _availableUpdate;
+            if (info is null || !info.IsNewer)
+                return;
+
+            if (string.IsNullOrWhiteSpace(info.DownloadUrl) || !UpdateUrlSafety.IsAllowedDownloadUrl(info.DownloadUrl))
+            {
+                _updateStatusLabel.Text = L("settings.update.noAsset");
+                return;
+            }
+
+            var confirm = MessageBox.Show(
+                this,
+                L("settings.update.confirmText"),
+                L("settings.update.confirmTitle"),
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Question,
+                MessageBoxDefaultButton.Button2);
+            if (confirm != DialogResult.Yes)
+                return;
+
+            _updateInstallInProgress = true;
+            _checkForUpdatesButton.Enabled = false;
+            _installUpdateButton.Enabled = false;
+            _openReleasePageButton.Enabled = false;
+            _updateStatusLabel.Text = L("settings.update.downloading");
+            var previousCursor = Cursor;
+            Cursor = Cursors.WaitCursor;
+
+            try
+            {
+                var plan = await Task.Run(() => _updateService.DownloadAndPrepareAsync(info));
+                if (IsDisposed || Disposing)
+                    return;
+
+                if (!string.IsNullOrEmpty(plan.ChecksumWarning))
+                {
+                    MessageBox.Show(
+                        this,
+                        L("settings.update.checksumWarning"),
+                        L("settings.update.checksumWarningTitle"),
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Warning);
+                }
+
+                _updateStatusLabel.Text = L("settings.update.starting");
+                _updateService.LaunchInstaller(plan);
+                _logger?.LogInformation("Starting update {Tag} and exiting application.", info.Tag);
+                Application.Exit();
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogWarning(ex, "Update installation preparation failed");
+                if (IsDisposed || Disposing)
+                    return;
+
+                _updateStatusLabel.Text = L("settings.update.installFailed");
+                MessageBox.Show(
+                    this,
+                    L("settings.update.installFailed"),
+                    L("settings.section.updates"),
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error);
+            }
+            finally
+            {
+                Cursor = previousCursor;
+                _updateInstallInProgress = false;
+                if (!IsDisposed && !Disposing)
+                {
+                    _checkForUpdatesButton.Enabled = true;
+                    _openReleasePageButton.Enabled = true;
+                    if (_availableUpdate is not null)
+                        _installUpdateButton.Enabled = true;
+                }
+            }
+        }
+
+        private void OpenReleasePageButton_Click(object? sender, EventArgs e)
+        {
+            if (!_updateService.TryOpenReleasePage(_availableUpdate?.ReleaseUrl))
+            {
+                MessageBox.Show(
+                    this,
+                    L("settings.update.openFailed"),
+                    L("settings.section.updates"),
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+            }
+        }
+
+        private static string FormatUpdateVersion(UpdateInfo info)
+        {
+            var version = info.LatestVersion;
+            var text = $"{version.Major}.{version.Minor}.{version.Build}";
+            if (version.Revision > 0)
+                text += "." + version.Revision;
+            return "v" + text;
+        }
+
+        private static string BuildNotesSnippet(string? notes)
+        {
+            if (string.IsNullOrWhiteSpace(notes))
+                return string.Empty;
+
+            var normalized = notes.Replace("\r\n", "\n").Replace('\r', '\n').Trim();
+            var lines = normalized
+                .Split('\n')
+                .Select(line => line.Trim())
+                .Where(line => line.Length > 0)
+                .Take(6);
+            var snippet = string.Join(Environment.NewLine, lines);
+            if (snippet.Length > 360)
+                snippet = snippet[..357] + "...";
+            return snippet;
         }
 
         private void ExportProfileButton_Click(object? sender, EventArgs e)

@@ -4,15 +4,15 @@
 > **Custom build of TwitchDropsBot** (MIT License).
 >
 > **Added in this build:**
-> - **Inventory fallback** — accounts whose `ViewerDropsDashboard` returns an empty campaigns list (while their campaigns are still visible in the Inventory) are now handled: the bot watches in-progress campaigns taken from the Inventory instead of stopping with *"NoBroadcasterOrNoCampaignLeft"*.
-> - **Null-safe campaign details** — `DropCampaignDetails` returning `null` no longer breaks broadcaster selection.
+> - **Inventory fallback** - accounts whose `ViewerDropsDashboard` returns an empty campaigns list (while their campaigns are still visible in the Inventory) are now handled: the bot watches in-progress campaigns taken from the Inventory instead of stopping with *"NoBroadcasterOrNoCampaignLeft"*.
+> - **Null-safe campaign details** - `DropCampaignDetails` returning `null` no longer breaks broadcaster selection.
 > - **Game name fallback** for Inventory campaigns (proper game name in logs and UI).
-> - **Auto-seeding & discovery** — the bot finds live streams of favourite games with drops enabled (game directory + `DROPS_ENABLED` filter) and starts campaigns by watching briefly, so they appear in the Inventory and can be farmed normally. Runs both when there is nothing to watch and proactively while watching, so brand new campaigns of favourite games are picked up automatically.
-> - **Priority list actually works** — the leftover "custom sort" that re-sorted campaigns by end date (overriding the favourite order from the config) is removed, so the bot follows your priority list. Campaigns with no progress yet are started automatically (with a 1-hour backoff on failed attempts).
-> - Includes the **watch-time fix** (PR #48) — stream segments are requested while watching, so Twitch counts watch time again.
-> - **Working "Add New Account" button** — the device-code login now uses the SMARTBOX (Android TV) client id, since Twitch disabled it for the Android app client id (issue #42). Note: accounts added this way receive SMARTBOX-bound tokens — they see campaigns through the drops Inventory (handled by the Inventory fallback above); pre-existing Android-bound tokens keep the full campaign list. Polling window extended to 20 minutes.
+> - **Auto-seeding & discovery** - the bot finds live streams of favourite games with drops enabled (game directory + `DROPS_ENABLED` filter) and starts campaigns by watching briefly, so they appear in the Inventory and can be farmed normally. Runs both when there is nothing to watch and proactively while watching, so brand new campaigns of favourite games are picked up automatically.
+> - **Priority list actually works** - the leftover "custom sort" that re-sorted campaigns by end date (overriding the favourite order from the config) is removed, so the bot follows your priority list. Campaigns with no progress yet are started automatically (with a 1-hour backoff on failed attempts).
+> - Includes the **watch-time fix** (PR #48) - stream segments are requested while watching, so Twitch counts watch time again.
+> - **Working "Add New Account" button** - the device-code login now uses the SMARTBOX (Android TV) client id, since Twitch disabled it for the Android app client id (issue #42). Note: accounts added this way receive SMARTBOX-bound tokens - they see campaigns through the drops Inventory (handled by the Inventory fallback above); pre-existing Android-bound tokens keep the full campaign list. Polling window extended to 20 minutes.
 >
-> **Ready-to-use Windows build**: [Releases](https://github.com/ImEnrok/TwitchDropsBot/releases). The archive also includes `Add-TwitchAccount.cmd` — a standalone helper for the same device-flow login (useful without opening the app).
+> **Ready-to-use Windows build**: [Releases](https://github.com/ImEnrok/TwitchDropsBot/releases). The archive also includes `Add-TwitchAccount.cmd` - a standalone helper for the same device-flow login (useful without opening the app).
 
 This project is inspired by [TwitchDropsMiner](https://github.com/DevilXD/TwitchDropsMiner/). I used it on Linux but faced several compatibility issues, so I decided to create my own solution.
 
@@ -82,6 +82,17 @@ The entrypoint runs as root only long enough to make `/app/Configuration` and `/
 ### Compiled Version
 
 Whenever a new version is ready, it is published on the [Releases](https://github.com/ImEnrok/TwitchDropsBot/releases) page.
+
+Every release includes a `SHA256SUMS.txt` file with SHA-256 checksums for all archives. Builds triggered manually from a development branch are published as prereleases and are not offered as stable updates.
+
+#### In-app updates (Windows)
+
+The WinForms app can check for updates in **Settings > Updates**. After the startup check is enabled (`CheckForUpdatesOnStartup` in `config.json`), the app shows a tray notification when a newer stable release is available.
+
+- **Check for updates** asks the GitHub Releases API for the latest stable release and compares its version with the installed app version.
+- **Download and install** downloads the WinForms x64 zip into `%TEMP%\TwitchDropsBot\update-<tag>`, verifies its SHA-256 checksum against `SHA256SUMS.txt` when the release provides one, checks the archive for unsafe paths and extracts it to a staging folder.
+- After confirmation, the app closes and a hidden helper script waits for it to exit, copies the new files with `robocopy` while excluding `config.json*`, `*.bak` and `logs`, and restarts the app. Update steps are written to `update.log` in the temporary update folder.
+- If no checksum file is published, the installer shows a warning before continuing. The **Open release page** button opens the GitHub release page for manual download.
 
 #### Installing msquic
 
