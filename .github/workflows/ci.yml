@@ -1,0 +1,66 @@
+name: CI
+
+"on":
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test (Core)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup dotnet
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Restore
+        run: dotnet restore TwitchDropsBot.Core.Tests/TwitchDropsBot.Core.Tests.csproj
+
+      - name: Build tests
+        run: dotnet build TwitchDropsBot.Core.Tests/TwitchDropsBot.Core.Tests.csproj --no-restore --nologo
+
+      - name: Test
+        run: dotnet test TwitchDropsBot.Core.Tests/TwitchDropsBot.Core.Tests.csproj --no-build --nologo -v minimal
+
+  build-windows:
+    name: Build Windows
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup dotnet
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Build WinForms
+        run: dotnet build TwitchDropsBot.WinForms/TwitchDropsBot.WinForms.csproj -c Release
+
+      - name: Build Console
+        run: dotnet build TwitchDropsBot.Console/TwitchDropsBot.Console.csproj -c Release
+
+  build-linux:
+    name: Build Linux
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup dotnet
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Build Console
+        run: dotnet build TwitchDropsBot.Console/TwitchDropsBot.Console.csproj -c Release
