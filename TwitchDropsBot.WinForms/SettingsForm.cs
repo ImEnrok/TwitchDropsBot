@@ -1,0 +1,840 @@
+using System.ComponentModel;
+using Microsoft.Extensions.Logging;
+using TwitchDropsBot.Core.Platform.Shared.Services;
+using TwitchDropsBot.Core.Platform.Shared.Settings;
+using TwitchDropsBot.Core.Platform.Twitch.Settings;
+
+namespace TwitchDropsBot.WinForms
+{
+    public sealed class SettingsForm : Form
+    {
+        private readonly SettingsManager _settingsManager;
+        private readonly NotificationService _notificationService;
+        private readonly ILogger? _logger;
+        private readonly BotSettings _settings;
+        private readonly SettingsDraft _draft;
+        private readonly Container _components = new();
+        private readonly ErrorProvider _errorProvider;
+
+        private Panel _contentPanel = null!;
+        private TableLayoutPanel _contentLayout = null!;
+        private Button _saveButton = null!;
+        private Button _cancelButton = null!;
+
+        private TextBox _webhookTextBox = null!;
+        private TextBox _telegramTokenTextBox = null!;
+        private TextBox _telegramChatIdTextBox = null!;
+        private TextBox _genericWebhookUrlTextBox = null!;
+        private CheckBox _condensedNotificationsCheckBox = null!;
+        private Button _testNotificationsButton = null!;
+
+        private NumericUpDown _waitingSecondsNumeric = null!;
+        private NumericUpDown _attemptToWatchNumeric = null!;
+        private NumericUpDown _logLevelNumeric = null!;
+        private CheckBox _minimizeInTrayCheckBox = null!;
+        private CheckBox _closeToTrayCheckBox = null!;
+        private CheckBox _onlyFavouriteGamesCheckBox = null!;
+        private CheckBox _onlyConnectedAccountsCheckBox = null!;
+        private CheckBox _checkForUpdatesCheckBox = null!;
+        private ComboBox _themeCombo = null!;
+        private ComboBox _languageCombo = null!;
+
+        private CheckBox _scheduleEnabledCheckBox = null!;
+        private TextBox _scheduleStartTextBox = null!;
+        private TextBox _scheduleEndTextBox = null!;
+
+        private ListBox _avoidGamesListBox = null!;
+        private TextBox _avoidGameTextBox = null!;
+        private Button _addAvoidGameButton = null!;
+        private Button _removeAvoidGameButton = null!;
+
+        private ComboBox _accountsCombo = null!;
+        private TextBox _preferredChannelsTextBox = null!;
+        private TextBox _manualChannelTextBox = null!;
+        private Label _noAccountsLabel = null!;
+
+        private readonly List<AccountItem> _accounts = new();
+        private string? _currentAccountKey;
+        private bool _suppressAccountEvents;
+        private bool _testInProgress;
+
+        public SettingsForm(SettingsManager settingsManager, NotificationService notificationService, ILogger? logger = null)
+        {
+            _settingsManager = settingsManager ?? throw new ArgumentNullException(nameof(settingsManager));
+            _notificationService = notificationService ?? throw new ArgumentNullException(nameof(notificationService));
+            _logger = logger;
+
+            _settings = _settingsManager.Read();
+            _settings.TwitchSettings ??= new TwitchSettings();
+            _settings.TwitchSettings.TwitchUsers ??= new List<TwitchUserSettings>();
+            _draft = SettingsDraft.FromSettings(_settings);
+
+            _errorProvider = new ErrorProvider(_components)
+            {
+                BlinkStyle = ErrorBlinkStyle.NeverBlink
+            };
+
+            InitializeLayout();
+            _errorProvider.ContainerControl = this;
+            LoadDraftIntoUi();
+        }
+
+        private void InitializeLayout()
+        {
+            Text = "Settings";
+            StartPosition = FormStartPosition.CenterParent;
+            FormBorderStyle = FormBorderStyle.Sizable;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            ShowInTaskbar = false;
+            ClientSize = new Size(780, 700);
+            MinimumSize = new Size(660, 520);
+
+            _contentPanel = new Panel
+            {
+                Dock = DockStyle.Fill,
+                AutoScroll = true
+            };
+
+            _contentLayout = new TableLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                ColumnCount = 1,
+                Padding = new Padding(12, 12, 12, 12)
+            };
+            _contentLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            _contentPanel.Controls.Add(_contentLayout);
+
+            var buttonPanel = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Bottom,
+                FlowDirection = FlowDirection.RightToLeft,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Padding = new Padding(10, 8, 10, 8),
+                WrapContents = false
+            };
+
+            _cancelButton = new Button
+            {
+                Text = "Cancel",
+                AutoSize = true,
+                MinimumSize = new Size(90, 28)
+            };
+            _saveButton = new Button
+            {
+                Text = "Save",
+                AutoSize = true,
+                MinimumSize = new Size(90, 28)
+            };
+            _cancelButton.Click += CancelButton_Click;
+            _saveButton.Click += SaveButton_Click;
+
+            buttonPanel.Controls.Add(_cancelButton);
+            buttonPanel.Controls.Add(_saveButton);
+
+            AcceptButton = _saveButton;
+            CancelButton = _cancelButton;
+
+            AddSection(BuildNotificationsSection());
+            AddSection(BuildGeneralSection());
+            AddSection(BuildScheduleSection());
+            AddSection(BuildAvoidGamesSection());
+            AddSection(BuildAccountsSection());
+            // Additional sections (for example backup/restore) can be appended with AddSection(...).
+
+            Controls.Add(_contentPanel);
+            Controls.Add(buttonPanel);
+        }
+
+        private void AddSection(Control section)
+        {
+            var row = _contentLayout.RowCount;
+            _contentLayout.RowCount = row + 1;
+            _contentLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            _contentLayout.Controls.Add(section, 0, row);
+        }
+
+        private static TableLayoutPanel CreateRowsLayout()
+        {
+            var layout = new TableLayoutPanel
+            {
+                ColumnCount = 2,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Dock = DockStyle.Top,
+                Padding = new Padding(8)
+            };
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            return layout;
+        }
+
+        private static GroupBox CreateSectionGroup(string title, Control content)
+        {
+            var group = new GroupBox
+            {
+                Text = title,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Dock = DockStyle.Fill,
+                Margin = new Padding(0, 0, 0, 10)
+            };
+            content.Dock = DockStyle.Top;
+            group.Controls.Add(content);
+            return group;
+        }
+
+        private static void AddRow(TableLayoutPanel layout, string labelText, Control control, bool stretch = true)
+        {
+            var row = layout.RowCount;
+            layout.RowCount = row + 1;
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            var label = new Label
+            {
+                Text = labelText,
+                AutoSize = true,
+                Anchor = AnchorStyles.Left,
+                Margin = new Padding(3, 6, 10, 3)
+            };
+            layout.Controls.Add(label, 0, row);
+
+            if (stretch)
+                control.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+            layout.Controls.Add(control, 1, row);
+        }
+
+        private static void AddSpanRow(TableLayoutPanel layout, Control control, bool stretch = false)
+        {
+            var row = layout.RowCount;
+            layout.RowCount = row + 1;
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            control.Anchor = stretch ? (AnchorStyles.Left | AnchorStyles.Right) : AnchorStyles.Left;
+            layout.Controls.Add(control, 0, row);
+            layout.SetColumnSpan(control, 2);
+        }
+
+        private static void AddCheckBoxRow(TableLayoutPanel layout, CheckBox checkBox)
+        {
+            checkBox.AutoSize = true;
+            AddSpanRow(layout, checkBox);
+        }
+
+        private static NumericUpDown CreateNumeric(decimal minimum, decimal maximum)
+        {
+            return new NumericUpDown
+            {
+                Minimum = minimum,
+                Maximum = maximum,
+                DecimalPlaces = 0,
+                Increment = 1,
+                Width = 120,
+                Anchor = AnchorStyles.Left
+            };
+        }
+
+        private GroupBox BuildNotificationsSection()
+        {
+            var layout = CreateRowsLayout();
+
+            _webhookTextBox = new TextBox { Name = "webhookTextBox" };
+            AddRow(layout, "Discord webhook URL", _webhookTextBox);
+
+            _telegramTokenTextBox = new TextBox { Name = "telegramTokenTextBox" };
+            AddRow(layout, "Telegram bot token", _telegramTokenTextBox);
+
+            _telegramChatIdTextBox = new TextBox { Name = "telegramChatIdTextBox" };
+            AddRow(layout, "Telegram chat ID", _telegramChatIdTextBox);
+
+            _genericWebhookUrlTextBox = new TextBox { Name = "genericWebhookUrlTextBox" };
+            AddRow(layout, "Generic webhook URL", _genericWebhookUrlTextBox);
+
+            _condensedNotificationsCheckBox = new CheckBox { Text = "Condensed notifications" };
+            AddCheckBoxRow(layout, _condensedNotificationsCheckBox);
+
+            _testNotificationsButton = new Button
+            {
+                Text = "Test notifications",
+                AutoSize = true
+            };
+            _testNotificationsButton.Click += TestNotificationsButton_Click;
+            AddSpanRow(layout, _testNotificationsButton);
+
+            return CreateSectionGroup("Notifications", layout);
+        }
+
+        private GroupBox BuildGeneralSection()
+        {
+            var layout = CreateRowsLayout();
+
+            _waitingSecondsNumeric = CreateNumeric(
+                (decimal)SettingsDraftValidator.MinWaitingSeconds,
+                (decimal)SettingsDraftValidator.MaxWaitingSeconds);
+            AddRow(layout, "Waiting seconds (30-3600)", _waitingSecondsNumeric, stretch: false);
+
+            _attemptToWatchNumeric = CreateNumeric(
+                SettingsDraftValidator.MinAttemptToWatch,
+                SettingsDraftValidator.MaxAttemptToWatch);
+            AddRow(layout, "Attempt to watch (1-20)", _attemptToWatchNumeric, stretch: false);
+
+            _logLevelNumeric = CreateNumeric(
+                SettingsDraftValidator.MinLogLevel,
+                SettingsDraftValidator.MaxLogLevel);
+            AddRow(layout, "Log level (0-2)", _logLevelNumeric, stretch: false);
+
+            _themeCombo = new ComboBox
+            {
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                Width = 160,
+                Anchor = AnchorStyles.Left
+            };
+            _themeCombo.Items.AddRange(new object[] { "System", "Light", "Dark" });
+            AddRow(layout, "Theme", _themeCombo, stretch: false);
+
+            _languageCombo = new ComboBox
+            {
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                Width = 160,
+                Anchor = AnchorStyles.Left
+            };
+            _languageCombo.Items.AddRange(new object[] { "en", "ru" });
+            AddRow(layout, "Language", _languageCombo, stretch: false);
+
+            _minimizeInTrayCheckBox = new CheckBox { Text = "Put in tray on minimize" };
+            AddCheckBoxRow(layout, _minimizeInTrayCheckBox);
+
+            _closeToTrayCheckBox = new CheckBox { Text = "Close to tray" };
+            AddCheckBoxRow(layout, _closeToTrayCheckBox);
+
+            _onlyFavouriteGamesCheckBox = new CheckBox { Text = "Only favourite games" };
+            AddCheckBoxRow(layout, _onlyFavouriteGamesCheckBox);
+
+            _onlyConnectedAccountsCheckBox = new CheckBox { Text = "Only connected accounts" };
+            AddCheckBoxRow(layout, _onlyConnectedAccountsCheckBox);
+
+            _checkForUpdatesCheckBox = new CheckBox { Text = "Check for updates on startup" };
+            AddCheckBoxRow(layout, _checkForUpdatesCheckBox);
+
+            return CreateSectionGroup("General", layout);
+        }
+
+        private GroupBox BuildScheduleSection()
+        {
+            var layout = CreateRowsLayout();
+
+            _scheduleEnabledCheckBox = new CheckBox { Text = "Enable daily schedule" };
+            AddCheckBoxRow(layout, _scheduleEnabledCheckBox);
+
+            _scheduleStartTextBox = new TextBox
+            {
+                Name = "scheduleStartTextBox",
+                Width = 100,
+                MaxLength = 5,
+                PlaceholderText = "HH:mm",
+                Anchor = AnchorStyles.Left
+            };
+            AddRow(layout, "Start time", _scheduleStartTextBox, stretch: false);
+
+            _scheduleEndTextBox = new TextBox
+            {
+                Name = "scheduleEndTextBox",
+                Width = 100,
+                MaxLength = 5,
+                PlaceholderText = "HH:mm",
+                Anchor = AnchorStyles.Left
+            };
+            AddRow(layout, "End time", _scheduleEndTextBox, stretch: false);
+
+            var hint = new Label
+            {
+                Text = "Use 24-hour HH:mm format, for example 08:00 and 23:00.",
+                AutoSize = true,
+                ForeColor = SystemColors.GrayText
+            };
+            AddSpanRow(layout, hint);
+
+            return CreateSectionGroup("Schedule", layout);
+        }
+
+        private GroupBox BuildAvoidGamesSection()
+        {
+            var layout = CreateRowsLayout();
+
+            _avoidGamesListBox = new ListBox
+            {
+                Name = "avoidGamesListBox",
+                Height = 110,
+                IntegralHeight = false,
+                SelectionMode = SelectionMode.One
+            };
+            AddSpanRow(layout, _avoidGamesListBox, stretch: true);
+
+            _avoidGameTextBox = new TextBox
+            {
+                Name = "avoidGameTextBox",
+                Dock = DockStyle.Fill
+            };
+            _avoidGameTextBox.KeyDown += AvoidGameTextBox_KeyDown;
+
+            _addAvoidGameButton = new Button
+            {
+                Text = "Add",
+                AutoSize = true
+            };
+            _addAvoidGameButton.Click += AddAvoidGameButton_Click;
+
+            var inputLayout = new TableLayoutPanel
+            {
+                ColumnCount = 2,
+                RowCount = 1,
+                Dock = DockStyle.Top,
+                Height = 30,
+                Margin = new Padding(3)
+            };
+            inputLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            inputLayout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            inputLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            _addAvoidGameButton.Dock = DockStyle.Fill;
+            inputLayout.Controls.Add(_avoidGameTextBox, 0, 0);
+            inputLayout.Controls.Add(_addAvoidGameButton, 1, 0);
+            AddSpanRow(layout, inputLayout, stretch: true);
+
+            _removeAvoidGameButton = new Button
+            {
+                Text = "Remove selected",
+                AutoSize = true
+            };
+            _removeAvoidGameButton.Click += RemoveAvoidGameButton_Click;
+            AddSpanRow(layout, _removeAvoidGameButton);
+
+            var hint = new Label
+            {
+                Text = "Games listed here are skipped when choosing drops.",
+                AutoSize = true,
+                ForeColor = SystemColors.GrayText
+            };
+            AddSpanRow(layout, hint);
+
+            return CreateSectionGroup("Avoided games", layout);
+        }
+
+        private GroupBox BuildAccountsSection()
+        {
+            var layout = CreateRowsLayout();
+
+            _accountsCombo = new ComboBox
+            {
+                Name = "accountsCombo",
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                Width = 220,
+                Anchor = AnchorStyles.Left
+            };
+            _accountsCombo.DisplayMember = nameof(AccountItem.Display);
+            _accountsCombo.SelectedIndexChanged += AccountsCombo_SelectedIndexChanged;
+            AddRow(layout, "Account", _accountsCombo, stretch: false);
+
+            _noAccountsLabel = new Label
+            {
+                Text = "No accounts configured.",
+                AutoSize = true,
+                ForeColor = SystemColors.GrayText
+            };
+            AddSpanRow(layout, _noAccountsLabel);
+
+            _preferredChannelsTextBox = new TextBox
+            {
+                Name = "preferredChannelsTextBox",
+                Multiline = true,
+                AcceptsReturn = true,
+                ScrollBars = ScrollBars.Vertical,
+                Height = 90
+            };
+            AddRow(layout, "Preferred channels", _preferredChannelsTextBox);
+
+            _manualChannelTextBox = new TextBox
+            {
+                Name = "manualChannelTextBox"
+            };
+            AddRow(layout, "Manual channel", _manualChannelTextBox);
+
+            var hint = new Label
+            {
+                Text = "Preferred channels can be separated by commas or new lines. Manual channel overrides automatic channel selection.",
+                AutoSize = true,
+                ForeColor = SystemColors.GrayText
+            };
+            AddSpanRow(layout, hint);
+
+            return CreateSectionGroup("Account channel preferences", layout);
+        }
+
+        private void LoadDraftIntoUi()
+        {
+            _webhookTextBox.Text = _draft.WebhookURL ?? string.Empty;
+            _telegramTokenTextBox.Text = _draft.TelegramBotToken ?? string.Empty;
+            _telegramChatIdTextBox.Text = _draft.TelegramChatId ?? string.Empty;
+            _genericWebhookUrlTextBox.Text = _draft.GenericWebhookUrl ?? string.Empty;
+            _condensedNotificationsCheckBox.Checked = _draft.CondensedNotifications;
+
+            _waitingSecondsNumeric.Value = ToNumericValue(
+                _draft.WaitingSeconds,
+                SettingsDraftValidator.MinWaitingSeconds,
+                SettingsDraftValidator.MaxWaitingSeconds,
+                300);
+            _attemptToWatchNumeric.Value = Math.Clamp(_draft.AttemptToWatch, 1, 20);
+            _logLevelNumeric.Value = Math.Clamp(_draft.LogLevel, 0, 2);
+
+            SelectComboValue(_themeCombo, SettingsDraftMapper.NormalizeTheme(_draft.Theme));
+            SelectComboValue(_languageCombo, SettingsDraftMapper.NormalizeLanguage(_draft.Language));
+
+            _minimizeInTrayCheckBox.Checked = _draft.MinimizeInTray;
+            _closeToTrayCheckBox.Checked = _draft.CloseToTray;
+            _onlyFavouriteGamesCheckBox.Checked = _draft.OnlyFavouriteGames;
+            _onlyConnectedAccountsCheckBox.Checked = _draft.OnlyConnectedAccounts;
+            _checkForUpdatesCheckBox.Checked = _draft.CheckForUpdatesOnStartup;
+
+            _scheduleEnabledCheckBox.Checked = _draft.ScheduleEnabled;
+            _scheduleStartTextBox.Text = _draft.ScheduleStart ?? string.Empty;
+            _scheduleEndTextBox.Text = _draft.ScheduleEnd ?? string.Empty;
+
+            _avoidGamesListBox.Items.Clear();
+            foreach (var game in _draft.AvoidGames)
+                _avoidGamesListBox.Items.Add(game);
+
+            _suppressAccountEvents = true;
+            try
+            {
+                _accounts.Clear();
+                _accountsCombo.Items.Clear();
+                foreach (var user in _settings.TwitchSettings.TwitchUsers)
+                {
+                    if (user is null)
+                        continue;
+                    var key = SettingsDraftMapper.GetUserKey(user);
+                    if (string.IsNullOrEmpty(key))
+                        continue;
+                    if (_accounts.Any(a => string.Equals(a.Key, key, StringComparison.OrdinalIgnoreCase)))
+                        continue;
+                    var display = string.IsNullOrWhiteSpace(user.Login) ? key : user.Login;
+                    var item = new AccountItem(key, display);
+                    _accounts.Add(item);
+                    _accountsCombo.Items.Add(item);
+                }
+
+                _noAccountsLabel.Visible = _accounts.Count == 0;
+                _accountsCombo.Enabled = _accounts.Count > 0;
+                if (_accounts.Count > 0)
+                    _accountsCombo.SelectedIndex = 0;
+
+                LoadAccountIntoUi();
+            }
+            finally
+            {
+                _suppressAccountEvents = false;
+            }
+        }
+
+        private static void SelectComboValue(ComboBox combo, string value)
+        {
+            var index = combo.Items.IndexOf(value);
+            combo.SelectedIndex = index >= 0 ? index : 0;
+        }
+
+        private static decimal ToNumericValue(double value, double min, double max, decimal fallback)
+        {
+            if (double.IsNaN(value) || double.IsInfinity(value))
+                return fallback;
+            var rounded = Math.Round(value, MidpointRounding.AwayFromZero);
+            var clamped = Math.Clamp(rounded, min, max);
+            return (decimal)clamped;
+        }
+
+        private void AccountsCombo_SelectedIndexChanged(object? sender, EventArgs e)
+        {
+            if (_suppressAccountEvents)
+                return;
+
+            CommitCurrentAccountIntoDraft();
+            LoadAccountIntoUi();
+        }
+
+        private void LoadAccountIntoUi()
+        {
+            if (_accountsCombo.SelectedItem is AccountItem item &&
+                _draft.Users.TryGetValue(item.Key, out var userDraft) &&
+                userDraft is not null)
+            {
+                _currentAccountKey = item.Key;
+                _preferredChannelsTextBox.Text = userDraft.PreferredChannelsText ?? string.Empty;
+                _manualChannelTextBox.Text = userDraft.ManualChannel ?? string.Empty;
+                _preferredChannelsTextBox.Enabled = true;
+                _manualChannelTextBox.Enabled = true;
+            }
+            else
+            {
+                _currentAccountKey = null;
+                _preferredChannelsTextBox.Text = string.Empty;
+                _manualChannelTextBox.Text = string.Empty;
+                _preferredChannelsTextBox.Enabled = false;
+                _manualChannelTextBox.Enabled = false;
+            }
+        }
+
+        private void CommitCurrentAccountIntoDraft()
+        {
+            if (string.IsNullOrEmpty(_currentAccountKey))
+                return;
+
+            if (_draft.Users.TryGetValue(_currentAccountKey, out var userDraft) && userDraft is not null)
+            {
+                userDraft.PreferredChannelsText = _preferredChannelsTextBox.Text;
+                userDraft.ManualChannel = _manualChannelTextBox.Text;
+            }
+        }
+
+        private void AddAvoidGameFromInput()
+        {
+            var value = _avoidGameTextBox.Text.Trim();
+            if (value.Length == 0)
+                return;
+
+            var existing = _avoidGamesListBox.Items.Cast<object>()
+                .Select(item => item?.ToString() ?? string.Empty)
+                .FirstOrDefault(item => string.Equals(item, value, StringComparison.OrdinalIgnoreCase));
+
+            if (existing != null)
+            {
+                _avoidGamesListBox.SelectedItem = existing;
+            }
+            else
+            {
+                _avoidGamesListBox.Items.Add(value);
+                _avoidGamesListBox.SelectedItem = value;
+            }
+
+            _avoidGameTextBox.Text = string.Empty;
+        }
+
+        private void AddAvoidGameButton_Click(object? sender, EventArgs e)
+        {
+            AddAvoidGameFromInput();
+            _avoidGameTextBox.Focus();
+        }
+
+        private void RemoveAvoidGameButton_Click(object? sender, EventArgs e)
+        {
+            var index = _avoidGamesListBox.SelectedIndex;
+            if (index >= 0 && index < _avoidGamesListBox.Items.Count)
+                _avoidGamesListBox.Items.RemoveAt(index);
+        }
+
+        private void AvoidGameTextBox_KeyDown(object? sender, KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Enter)
+            {
+                e.SuppressKeyPress = true;
+                e.Handled = true;
+                AddAvoidGameFromInput();
+            }
+        }
+
+        private SettingsDraft BuildDraftFromUi()
+        {
+            CommitCurrentAccountIntoDraft();
+
+            return new SettingsDraft
+            {
+                WebhookURL = _webhookTextBox.Text,
+                TelegramBotToken = _telegramTokenTextBox.Text,
+                TelegramChatId = _telegramChatIdTextBox.Text,
+                GenericWebhookUrl = _genericWebhookUrlTextBox.Text,
+                WaitingSeconds = (double)_waitingSecondsNumeric.Value,
+                AttemptToWatch = (int)_attemptToWatchNumeric.Value,
+                LogLevel = (int)_logLevelNumeric.Value,
+                CondensedNotifications = _condensedNotificationsCheckBox.Checked,
+                MinimizeInTray = _minimizeInTrayCheckBox.Checked,
+                CloseToTray = _closeToTrayCheckBox.Checked,
+                OnlyFavouriteGames = _onlyFavouriteGamesCheckBox.Checked,
+                OnlyConnectedAccounts = _onlyConnectedAccountsCheckBox.Checked,
+                Theme = _themeCombo.SelectedItem?.ToString() ?? "System",
+                Language = _languageCombo.SelectedItem?.ToString() ?? "en",
+                CheckForUpdatesOnStartup = _checkForUpdatesCheckBox.Checked,
+                ScheduleEnabled = _scheduleEnabledCheckBox.Checked,
+                ScheduleStart = _scheduleStartTextBox.Text,
+                ScheduleEnd = _scheduleEndTextBox.Text,
+                AvoidGames = _avoidGamesListBox.Items.Cast<object>()
+                    .Select(item => item?.ToString() ?? string.Empty)
+                    .Where(item => !string.IsNullOrWhiteSpace(item))
+                    .ToList(),
+                Users = _draft.Users
+            };
+        }
+
+        private bool ValidateAndShowErrors(SettingsDraft draft)
+        {
+            _errorProvider.Clear();
+            var errors = SettingsDraftValidator.Validate(draft);
+            if (errors.Count == 0)
+                return true;
+
+            Control? firstControl = null;
+            foreach (var error in errors)
+            {
+                var control = GetControlForField(error.Field);
+                if (control == null)
+                    continue;
+                _errorProvider.SetIconPadding(control, 3);
+                _errorProvider.SetError(control, error.Message);
+                firstControl ??= control;
+            }
+
+            var message = string.Join(Environment.NewLine, errors.Select(error => "- " + error.Message));
+            MessageBox.Show(this, message, "Invalid settings", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            firstControl?.Focus();
+            return false;
+        }
+
+        private Control? GetControlForField(string field)
+        {
+            return field switch
+            {
+                SettingsFields.WebhookURL => _webhookTextBox,
+                SettingsFields.GenericWebhookUrl => _genericWebhookUrlTextBox,
+                SettingsFields.WaitingSeconds => _waitingSecondsNumeric,
+                SettingsFields.AttemptToWatch => _attemptToWatchNumeric,
+                SettingsFields.LogLevel => _logLevelNumeric,
+                SettingsFields.ScheduleStart => _scheduleStartTextBox,
+                SettingsFields.ScheduleEnd => _scheduleEndTextBox,
+                _ => null
+            };
+        }
+
+        private void SaveButton_Click(object? sender, EventArgs e)
+        {
+            try
+            {
+                if (!string.IsNullOrWhiteSpace(_avoidGameTextBox.Text))
+                    AddAvoidGameFromInput();
+
+                var draft = BuildDraftFromUi();
+                if (!ValidateAndShowErrors(draft))
+                    return;
+
+                var fresh = _settingsManager.Read();
+                SettingsDraftMapper.Apply(draft, fresh);
+                _settingsManager.Save(fresh);
+
+                DialogResult = DialogResult.OK;
+                Close();
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogError(ex, "Unable to save settings");
+                MessageBox.Show(
+                    this,
+                    "Unable to save settings. Details were written to the log.",
+                    "Settings",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error);
+            }
+        }
+
+        private void CancelButton_Click(object? sender, EventArgs e)
+        {
+            DialogResult = DialogResult.Cancel;
+            Close();
+        }
+
+        private async void TestNotificationsButton_Click(object? sender, EventArgs e)
+        {
+            if (_testInProgress)
+                return;
+
+            try
+            {
+                var draft = BuildDraftFromUi();
+                if (!ValidateAndShowErrors(draft))
+                    return;
+
+                var candidate = _settingsManager.Read();
+                SettingsDraftMapper.Apply(draft, candidate);
+
+                _testInProgress = true;
+                _testNotificationsButton.Enabled = false;
+                var previousCursor = Cursor;
+                Cursor = Cursors.WaitCursor;
+                try
+                {
+                    var result = await _notificationService.SendTestAsync(candidate);
+                    if (IsDisposed || Disposing)
+                        return;
+
+                    var lines = new List<string> { result.Summary };
+                    foreach (var channel in result.Channels)
+                    {
+                        lines.Add(channel.Success
+                            ? $"{channel.Channel}: OK"
+                            : $"{channel.Channel}: failed - {channel.Error}");
+                    }
+
+                    MessageBox.Show(
+                        this,
+                        string.Join(Environment.NewLine, lines),
+                        result.Success ? "Test notification" : "Test notification failed",
+                        MessageBoxButtons.OK,
+                        result.Success ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+                }
+                finally
+                {
+                    if (!IsDisposed && !Disposing)
+                    {
+                        Cursor = previousCursor;
+                        _testNotificationsButton.Enabled = true;
+                    }
+                    _testInProgress = false;
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogError("Unable to send test notification ({ErrorType}).", ex.GetType().Name);
+                _testInProgress = false;
+                if (!IsDisposed && !Disposing)
+                {
+                    _testNotificationsButton.Enabled = true;
+                    MessageBox.Show(
+                        this,
+                        "Unable to send test notification. Details were written to the log.",
+                        "Test notification",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Error);
+                }
+            }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _components.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+
+        private sealed class AccountItem
+        {
+            public AccountItem(string key, string display)
+            {
+                Key = key;
+                Display = display;
+            }
+
+            public string Key { get; }
+            public string Display { get; }
+
+            public override string ToString() => Display;
+        }
+    }
+}

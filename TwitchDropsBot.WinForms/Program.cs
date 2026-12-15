@@ -17,8 +17,10 @@ namespace TwitchDropsBot.WinForms
         ///  The main entry point for the application.
         /// </summary>
         [STAThread]
-        static void Main()
+        static void Main(string[] args)
         {
+            var launchArguments = LaunchArguments.Parse(args);
+
             // Prevent multiple instances (they would fight over the same accounts and log files)
             using var singleInstance = new Mutex(true, "TwitchDropsBot.SingleInstance", out var isNewInstance);
 
@@ -44,9 +46,8 @@ namespace TwitchDropsBot.WinForms
 
             var services = new ServiceCollection();
 
-            var logDirectory = Path.Combine(AppContext.BaseDirectory, "logs");
-            Directory.CreateDirectory(logDirectory);
-            var systemLogPath = Path.Combine(AppContext.BaseDirectory, "logs", "system-log.log");
+            var logDirectory = ConfigPathHelper.GetLogsDirectory();
+            var systemLogPath = Path.Combine(logDirectory, "system-log.log");
 
             Log.Logger = new LoggerConfiguration()
                 .ReadFrom.Configuration(configuration)
@@ -71,6 +72,7 @@ namespace TwitchDropsBot.WinForms
             services.AddTwitchService();
             services.AddKickService();
             
+            services.AddSingleton(launchArguments);
             services.AddTransient<MainForm>();
 
 

@@ -36,6 +36,7 @@ namespace TwitchDropsBot.WinForms
         private readonly TwitchUser twitchUser;
         private readonly int _uiThreadId = Environment.CurrentManagedThreadId;
         public TabPage TabPage => currentTabPage;
+        public TwitchUser User => twitchUser;
         private readonly object imageListLock = new object();
         private readonly object campaignNamesLock = new object();
         private readonly ConcurrentQueue<string> pendingLogLines = new ConcurrentQueue<string>();

@@ -29,4 +29,19 @@ public static class ConfigPathHelper
 
         return path;
     }
+
+    public static string GetUiStateFilePath()
+    {
+        var directory = GetConfigDirectory();
+        return Path.Combine(directory, "ui-state.json");
+    }
+
+    public static string GetLogsDirectory()
+    {
+        var directory = Path.Combine(AppContext.BaseDirectory, "logs");
+        if (!Directory.Exists(directory))
+            Directory.CreateDirectory(directory);
+
+        return directory;
+    }
 }

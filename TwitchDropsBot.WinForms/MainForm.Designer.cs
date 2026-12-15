@@ -35,7 +35,6 @@ namespace TwitchDropsBot.WinForms
             tabControl1 = new TabControl();
             notifyIcon1 = new NotifyIcon(components);
             contextMenuStrip1 = new ContextMenuStrip(components);
-            exitToolStripMenuItem = new ToolStripMenuItem();
             groupBox1 = new GroupBox();
             checkBoxConnectedAccounts = new CheckBox();
             checkBoxMinimizeInTray = new CheckBox();
@@ -72,16 +71,8 @@ namespace TwitchDropsBot.WinForms
             // 
             // contextMenuStrip1
             // 
-            contextMenuStrip1.Items.AddRange(new ToolStripItem[] { exitToolStripMenuItem });
             contextMenuStrip1.Name = "contextMenuStrip1";
             contextMenuStrip1.Size = new Size(94, 26);
-            // 
-            // exitToolStripMenuItem
-            // 
-            exitToolStripMenuItem.Name = "exitToolStripMenuItem";
-            exitToolStripMenuItem.Size = new Size(93, 22);
-            exitToolStripMenuItem.Text = "Exit";
-            exitToolStripMenuItem.Click += exitToolStripMenuItem_Click;
             // 
             // groupBox1
             // 
@@ -244,7 +235,6 @@ namespace TwitchDropsBot.WinForms
             MinimumSize = new Size(1076, 573);
             Name = "MainForm";
             Text = "TwitchDropsBot";
-            Load += Form1_Load;
             Resize += Form1_Resize;
             tabControl1.ResumeLayout(false);
             contextMenuStrip1.ResumeLayout(false);
@@ -257,7 +247,6 @@ namespace TwitchDropsBot.WinForms
         private TabControl tabControl1;
         private NotifyIcon notifyIcon1;
         private ContextMenuStrip contextMenuStrip1;
-        private ToolStripMenuItem exitToolStripMenuItem;
         private GroupBox groupBox1;
         private CheckBox checkBoxFavourite;
         private CheckBox checkBoxStartup;
