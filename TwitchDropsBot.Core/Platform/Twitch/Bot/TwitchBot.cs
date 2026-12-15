@@ -54,9 +54,57 @@ public class TwitchBot : BaseBot<TwitchUser>
 
     public override List<String> GetUserFavoriteGames()
     {
-        var user = BotSettings.CurrentValue.TwitchSettings.TwitchUsers.Find(user => user.Id == BotUser.Id);
+        var user = GetCurrentUserSettings();
+        if (user?.FavouriteGames is { Count: > 0 } userFavourites &&
+            userFavourites.Any(game => !string.IsNullOrWhiteSpace(game)))
+        {
+            return userFavourites;
+        }
 
-        return user.FavouriteGames;
+        return _botSettings.CurrentValue?.FavouriteGames ?? new List<string>();
+    }
+
+    private BaseUserSettings? GetCurrentUserSettings()
+    {
+        var users = _botSettings.CurrentValue?.TwitchSettings?.TwitchUsers;
+        if (users is null)
+        {
+            return null;
+        }
+
+        return users.FirstOrDefault(user => user is not null &&
+            string.Equals(user.Id, BotUser.Id, StringComparison.Ordinal));
+    }
+
+    private List<string> GetUserAvoidGames()
+    {
+        var user = GetCurrentUserSettings();
+        if (user?.AvoidGames is { Count: > 0 } userAvoidGames)
+        {
+            return userAvoidGames;
+        }
+
+        return _botSettings.CurrentValue?.AvoidGames ?? new List<string>();
+    }
+
+    protected override async Task OnPausedTickAsync()
+    {
+        try
+        {
+            await RefreshInventoryAsync(claimRewards: true);
+        }
+        catch (OperationCanceledException) when (RunCancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (TwitchAuthExpiredException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "Failed to refresh inventory while paused for {Login}", BotUser.Login);
+        }
     }
 
     protected override async Task StartAsync()
@@ -68,12 +116,14 @@ public class TwitchBot : BaseBot<TwitchUser>
                 "Twitch token is invalid or expired. Re-authenticate and press Reload.");
         }
 
-        // Refresh data
-        var userFavoriteGames = GetUserFavoriteGames();
-
-        _gamesToCheck = userFavoriteGames.Count > 0
-            ? userFavoriteGames
-            : _botSettings.CurrentValue.FavouriteGames;
+        // Refresh data from the current settings so edits apply without restart.
+        _gamesToCheck = GetUserFavoriteGames()
+            .Where(game => !string.IsNullOrWhiteSpace(game))
+            .Select(game => game.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        BotUser.FavouriteGames = _gamesToCheck;
+        BotUser.AvoidGames = GetUserAvoidGames();
 
         BotUser.OnlyFavouriteGames = TwitchSettings.OnlyFavouriteGames;
         BotUser.OnlyConnectedAccounts = TwitchSettings.OnlyConnectedAccounts;
@@ -88,28 +138,21 @@ public class TwitchBot : BaseBot<TwitchUser>
         if (inventory?.DropCampaignsInProgress is { Count: > 0 })
         {
             var existingCampaignIds = new HashSet<string>(thingsToWatch.Select(c => c.Id));
-            var favouriteGamesSet = new HashSet<string>(
-                BotUser.FavouriteGames
-                    .Where(game => !string.IsNullOrWhiteSpace(game))
-                    .Select(game => game.Trim()),
-                StringComparer.OrdinalIgnoreCase);
+            var gameAliases = _botSettings.CurrentValue?.GameAliases;
 
             foreach (var inProgressCampaign in inventory.DropCampaignsInProgress)
             {
-                if (inProgressCampaign.Status != "ACTIVE" || existingCampaignIds.Contains(inProgressCampaign.Id))
+                if (inProgressCampaign is null ||
+                    inProgressCampaign.Status != "ACTIVE" ||
+                    existingCampaignIds.Contains(inProgressCampaign.Id))
                 {
                     continue;
                 }
 
-                if (inProgressCampaign.Game is not null)
+                if (inProgressCampaign.Game is not null &&
+                    GameNameMatcher.Matches(inProgressCampaign.Game, _gamesToCheck, gameAliases))
                 {
-                    var gameName = (inProgressCampaign.Game.DisplayName ?? inProgressCampaign.Game.Name ?? string.Empty)
-                        .Trim();
-                    if (favouriteGamesSet.Contains(gameName) ||
-                        favouriteGamesSet.Contains((inProgressCampaign.Game.Slug ?? string.Empty).Trim()))
-                    {
-                        inProgressCampaign.Game.IsFavorite = true;
-                    }
+                    inProgressCampaign.Game.IsFavorite = true;
                 }
 
                 thingsToWatch.Add(inProgressCampaign);
@@ -126,8 +169,9 @@ public class TwitchBot : BaseBot<TwitchUser>
         // Skip campaigns for games the user asked to avoid.
         if (BotUser.AvoidGames is { Count: > 0 } avoidGames)
         {
+            var gameAliases = _botSettings.CurrentValue?.GameAliases;
             var avoidedCampaigns = thingsToWatch.RemoveAll(campaign =>
-                GameFilter.Matches(campaign?.Game, avoidGames));
+                GameNameMatcher.Matches(campaign?.Game, avoidGames, gameAliases));
             if (avoidedCampaigns > 0)
             {
                 Logger.LogInformation("Removing {count} campaign(s) matching avoided games...", avoidedCampaigns);
@@ -176,6 +220,7 @@ public class TwitchBot : BaseBot<TwitchUser>
 
         // Assuming you have a list of favorite game names
         var favoriteGameNames = _gamesToCheck;
+        var favouriteAliases = _botSettings.CurrentValue?.GameAliases;
 
         var favouriteCampaigns = thingsToWatch.Where(x => x.Game?.IsFavorite == true).ToList();
         thingsToWatch.RemoveAll(x => favouriteCampaigns.Contains(x));
@@ -186,11 +231,7 @@ public class TwitchBot : BaseBot<TwitchUser>
             .Where(x => x.Game is not null)
             .OrderBy(x =>
             {
-                if (!x.Game!.IsFavorite)
-                    return int.MaxValue;
-
-                var gameName = x.Game.DisplayName ?? x.Game.Name;
-                var idx = FindFavoriteGameIndex(favoriteGameNames, gameName);
+                var idx = GameNameMatcher.FindMatchIndex(x.Game, favoriteGameNames, favouriteAliases);
                 return idx == -1 ? int.MaxValue : idx;
             })
             .ThenBy(x => x.GetEndDate())
@@ -379,25 +420,6 @@ public class TwitchBot : BaseBot<TwitchUser>
         Logger.LogDebug("Loop ended");
     }
 
-    private static int FindFavoriteGameIndex(IReadOnlyList<string> favoriteGames, string? gameName)
-    {
-        var target = gameName?.Trim();
-        if (string.IsNullOrEmpty(target))
-        {
-            return -1;
-        }
-
-        for (var i = 0; i < favoriteGames.Count; i++)
-        {
-            if (string.Equals(favoriteGames[i]?.Trim(), target, StringComparison.OrdinalIgnoreCase))
-            {
-                return i;
-            }
-        }
-
-        return -1;
-    }
-
     public async Task<InventoryRefreshResult> RefreshInventoryAsync(bool claimRewards = false)
     {
         var refreshLock = claimRewards ? _inventoryClaimLock : _inventorySnapshotLock;
@@ -519,12 +541,13 @@ public class TwitchBot : BaseBot<TwitchUser>
 
                     var inventory = await BotUser.TwitchRepository.FetchInventoryDropsAsync();
 
+                    var seededAliases = _botSettings.CurrentValue?.GameAliases;
                     var seededCampaign = inventory?.DropCampaignsInProgress?.FirstOrDefault(campaign =>
+                        campaign is not null &&
                         campaign.Status == "ACTIVE" &&
                         campaign.Game is not null &&
                         (string.Equals(campaign.Game.Slug, game.Slug, StringComparison.OrdinalIgnoreCase) ||
-                         string.Equals((campaign.Game.DisplayName ?? campaign.Game.Name)?.Trim(), normalizedGameName,
-                             StringComparison.OrdinalIgnoreCase)));
+                         GameNameMatcher.Matches(campaign.Game, new[] { normalizedGameName }, seededAliases)));
 
                     if (seededCampaign is not null)
                     {
@@ -606,13 +629,11 @@ public class TwitchBot : BaseBot<TwitchUser>
     // most one game per 15 minutes and caps the time spent per call.
     private async Task TryDiscoverNewCampaignsAsync(List<AbstractCampaign> thingsToWatch)
     {
-        var coveredGames = thingsToWatch
-            .Where(campaign => campaign.Game is not null)
-            .Select(campaign => (campaign.Game!.DisplayName ?? campaign.Game!.Name ?? string.Empty).Trim())
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
+        var discoveryAliases = _botSettings.CurrentValue?.GameAliases;
         var missingGames = _gamesToCheck
-            .Where(gameName => !coveredGames.Contains(gameName.Trim()))
+            .Where(gameName => !thingsToWatch.Any(campaign =>
+                campaign?.Game is not null &&
+                GameNameMatcher.Matches(campaign.Game, new[] { gameName }, discoveryAliases)))
             .OrderBy(gameName => _discoveryGameChecks.TryGetValue(gameName.Trim(), out var lastCheck)
                 ? lastCheck
                 : DateTime.MinValue)
@@ -880,6 +901,7 @@ public class TwitchBot : BaseBot<TwitchUser>
                    dropCurrentSession.RequiredMinutesWatched == 0) // While all the drops are not claimed
             {
                 RunCancellationToken.ThrowIfCancellationRequested();
+                ThrowIfPaused();
 
                 await WatchStreamWithRetryAsync(broadcaster, campaign.Game);
 
@@ -1017,6 +1039,7 @@ public class TwitchBot : BaseBot<TwitchUser>
             while (minuteWatched <= requiredMinutesToWatch)
             {
                 RunCancellationToken.ThrowIfCancellationRequested();
+                ThrowIfPaused();
 
                 await WatchStreamWithRetryAsync(broadcaster, campaign.Game);
 
@@ -1136,6 +1159,15 @@ public class TwitchBot : BaseBot<TwitchUser>
         }
     }
 
+    private void ThrowIfPaused()
+    {
+        if (BotUser.IsPausedNow(BotSettings.CurrentValue, DateTime.Now))
+        {
+            BotUser.WatchManager.Close();
+            throw new CurrentDropSessionChanged("Farming is paused; watch session closed.");
+        }
+    }
+
     private const int MaxWatchTransientAttempts = 4;
 
     private static readonly TimeSpan[] WatchTransientRetryDelays =
@@ -1250,6 +1282,143 @@ public class TwitchBot : BaseBot<TwitchUser>
             Logger.LogWarning("Failed to send watch stall notification for {Login} ({ErrorType}).",
                 BotUser.Login, ex.GetType().Name);
         }
+    }
+
+    private async Task<User?> ResolveValidatedChannelAsync(AbstractCampaign campaign, string? channelLogin)
+    {
+        RunCancellationToken.ThrowIfCancellationRequested();
+
+        var login = channelLogin?.Trim();
+        if (string.IsNullOrEmpty(login))
+        {
+            return null;
+        }
+
+        var broadcaster = await BotUser.TwitchRepository.FetchStreamInformationAsync(login);
+        if (broadcaster is null || !broadcaster.IsLive() || !IsRightGameForCampaign(broadcaster, campaign))
+        {
+            return null;
+        }
+
+        if (campaign is DropCampaign)
+        {
+            var availableDrops = await BotUser.TwitchRepository.FetchAvailableDropsAsync(broadcaster.Id);
+            if (availableDrops is null ||
+                !availableDrops.Any(drop => drop is not null && drop.Id == campaign.Id))
+            {
+                return null;
+            }
+        }
+
+        return broadcaster;
+    }
+
+    private bool IsRightGameForCampaign(User broadcaster, AbstractCampaign campaign)
+    {
+        var campaignGame = campaign.Game;
+        if (campaignGame is null)
+        {
+            return false;
+        }
+
+        var streamGame = broadcaster.BroadcastSettings?.Game;
+        if (streamGame is null || string.IsNullOrWhiteSpace(streamGame.Id))
+        {
+            return false;
+        }
+
+        if (string.Equals(campaignGame.DisplayName?.Trim(), "Special Events", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (string.Equals(streamGame.Id, campaignGame.Id, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        var streamGameNames = new[] { streamGame.DisplayName, streamGame.Name, streamGame.Slug }
+            .Where(name => !string.IsNullOrWhiteSpace(name))
+            .Select(name => name!)
+            .ToArray();
+        return GameNameMatcher.Matches(campaignGame, streamGameNames, _botSettings.CurrentValue?.GameAliases);
+    }
+
+    private static List<string> CollectPreferredLogins(string manualChannel, IEnumerable<string>? preferredChannels)
+    {
+        var logins = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void AddLogin(string? rawLogin)
+        {
+            var login = rawLogin?.Trim();
+            if (!string.IsNullOrEmpty(login) && seen.Add(login))
+            {
+                logins.Add(login);
+            }
+        }
+
+        AddLogin(manualChannel);
+        if (preferredChannels is not null)
+        {
+            foreach (var preferredChannel in preferredChannels)
+            {
+                AddLogin(preferredChannel);
+            }
+        }
+
+        return logins;
+    }
+
+    private static List<string> OrderChannelNamesByPreference(IEnumerable<string?> channelNames,
+        IEnumerable<string>? priorityLogins)
+    {
+        var names = new List<string>();
+        var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var rawName in channelNames)
+        {
+            var name = rawName?.Trim();
+            if (!string.IsNullOrEmpty(name) && seenNames.Add(name))
+            {
+                names.Add(name);
+            }
+        }
+
+        if (names.Count == 0 || priorityLogins is null)
+        {
+            return names;
+        }
+
+        var ordered = new List<string>(names.Count);
+        var added = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var rawPriority in priorityLogins)
+        {
+            var priority = rawPriority?.Trim();
+            if (string.IsNullOrEmpty(priority))
+            {
+                continue;
+            }
+
+            foreach (var name in names)
+            {
+                if (string.Equals(name, priority, StringComparison.OrdinalIgnoreCase) && added.Add(name))
+                {
+                    ordered.Add(name);
+                }
+            }
+        }
+
+        foreach (var name in names)
+        {
+            if (added.Add(name))
+            {
+                ordered.Add(name);
+            }
+        }
+
+        return ordered;
     }
 
     private async Task<(AbstractCampaign? campaign, User? broadcaster)> SelectBroadcasterAsync(
@@ -1394,17 +1563,58 @@ public class TwitchBot : BaseBot<TwitchUser>
                 }
             }
 
+            var userSettings = GetCurrentUserSettings();
+            var manualChannel = userSettings?.ManualChannel?.Trim() ?? string.Empty;
+            var preferredChannels = userSettings?.PreferredChannels ?? new List<string>();
+
             var channels = campaign.Allow?.Channels;
-            
+            var hasAllowlist = channels is { Count: > 0 } && channels.Count < 250;
 
-            if (channels is not null && channels.Count < 250)
+            // An explicit manual channel wins when it is usable for this campaign.
+            if (!string.IsNullOrEmpty(manualChannel))
             {
-                var channelGroups = channels.Select(x => x.Name).Chunk(10).ToList();
+                if (hasAllowlist && !channels!.Any(channel => channel is not null &&
+                        string.Equals(channel.Name?.Trim(), manualChannel, StringComparison.OrdinalIgnoreCase)))
+                {
+                    Logger.LogWarning(
+                        "Manual channel {Channel} is not in the allowlist for campaign {Campaign}; falling back to automatic channel selection.",
+                        manualChannel, campaign.Name);
+                }
+                else
+                {
+                    var manualBroadcaster = await ResolveValidatedChannelAsync(campaign, manualChannel);
+                    if (manualBroadcaster is not null)
+                    {
+                        Logger.LogInformation("Using manual channel {Channel} for campaign {Campaign}",
+                            manualBroadcaster.Login, campaign.Name);
+                        return (campaign, manualBroadcaster);
+                    }
 
-                foreach (var channelGroup in channelGroups)
+                    Logger.LogWarning(
+                        "Manual channel {Channel} is not available for campaign {Campaign} (offline, wrong game, or campaign not offered); falling back to automatic channel selection.",
+                        manualChannel, campaign.Name);
+                }
+            }
+
+            if (hasAllowlist)
+            {
+                var priorityLogins = new List<string>();
+                if (!string.IsNullOrEmpty(manualChannel))
+                {
+                    priorityLogins.Add(manualChannel);
+                }
+
+                priorityLogins.AddRange(preferredChannels);
+
+                var orderedChannelNames = OrderChannelNamesByPreference(
+                    channels!.Select(channel => channel?.Name), priorityLogins);
+                var channelGroups = orderedChannelNames.Chunk(10).ToList();
+
+                for (var groupIndex = 0; groupIndex < channelGroups.Count; groupIndex++)
                 {
                     RunCancellationToken.ThrowIfCancellationRequested();
 
+                    var channelGroup = channelGroups[groupIndex];
                     var tempBroadcasters = await BotUser.TwitchRepository.FetchStreamInformationAsync(channelGroup);
 
                     if (tempBroadcasters is null)
@@ -1412,15 +1622,44 @@ public class TwitchBot : BaseBot<TwitchUser>
                         continue;
                     }
 
-                    // from tempBroadcasters, select the first one that is live and that have the right game
-                    var tempBroadcaster = tempBroadcasters.FirstOrDefault(tempBroadcaster =>
-                        tempBroadcaster.IsLive() && tempBroadcaster.BroadcastSettings.Game?.Id != null &&
-                        (campaign.Game.DisplayName == "Special Events" ||
-                         tempBroadcaster.BroadcastSettings.Game.Id == campaign.Game.Id));
+                    var broadcastersByLogin = tempBroadcasters
+                        .Where(tempBroadcaster => tempBroadcaster is not null &&
+                                                  !string.IsNullOrWhiteSpace(tempBroadcaster.Login))
+                        .GroupBy(tempBroadcaster => tempBroadcaster.Login!.Trim(), StringComparer.OrdinalIgnoreCase)
+                        .ToDictionary(group => group.Key, group => group.First(), StringComparer.OrdinalIgnoreCase);
+
+                    // Pick the first channel in priority order that is live, has the right game
+                    // and (for DropCampaigns) actually offers this campaign to the account.
+                    User? tempBroadcaster = null;
+                    foreach (var channelName in channelGroup)
+                    {
+                        RunCancellationToken.ThrowIfCancellationRequested();
+
+                        if (!broadcastersByLogin.TryGetValue(channelName, out var candidate) ||
+                            !candidate.IsLive() ||
+                            !IsRightGameForCampaign(candidate, campaign))
+                        {
+                            continue;
+                        }
+
+                        if (campaign is DropCampaign)
+                        {
+                            var availableDrops =
+                                await BotUser.TwitchRepository.FetchAvailableDropsAsync(candidate.Id);
+                            if (availableDrops is null ||
+                                !availableDrops.Any(drop => drop is not null && drop.Id == campaign.Id))
+                            {
+                                continue;
+                            }
+                        }
+
+                        tempBroadcaster = candidate;
+                        break;
+                    }
 
                     if (tempBroadcaster is null)
                     {
-                        if (channelGroup == channelGroups.Last())
+                        if (groupIndex == channelGroups.Count - 1)
                         {
                             if (_botSettings.CurrentValue.TwitchSettings.ForceTryWithTags)
                             {
@@ -1431,7 +1670,7 @@ public class TwitchBot : BaseBot<TwitchUser>
                             {
                                 Logger.LogInformation(
                                     "No live broadcaster found in this group of channels. ({currentGroup}/{channelGroups.Count})",
-                                    (channelGroups.IndexOf(channelGroup) + 1), channelGroups.Count);
+                                    groupIndex + 1, channelGroups.Count);
                                 return (campaign, tempBroadcaster);
                             }
                         }
@@ -1439,7 +1678,7 @@ public class TwitchBot : BaseBot<TwitchUser>
                         {
                             Logger.LogInformation(
                                 "No live broadcaster found in this group of channels. trying next group... ({currentGroup}/{channelGroups.Count})",
-                                (channelGroups.IndexOf(channelGroup) + 1), channelGroups.Count);
+                                groupIndex + 1, channelGroups.Count);
                             await Task.Delay(TimeSpan.FromSeconds(2), RunCancellationToken);
                         }
 
@@ -1448,6 +1687,32 @@ public class TwitchBot : BaseBot<TwitchUser>
 
                     broadcaster = tempBroadcaster;
                     return (campaign, broadcaster);
+                }
+            }
+            else
+            {
+                // Campaigns without an allowlist: preferred channels are checked before the
+                // directory because the directory list is not account-specific and may not
+                // contain them. Manual was already tried above.
+                var preferredLogins = CollectPreferredLogins(manualChannel, preferredChannels);
+                foreach (var preferredLogin in preferredLogins)
+                {
+                    if (string.Equals(preferredLogin, manualChannel, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    var preferredBroadcaster = await ResolveValidatedChannelAsync(campaign, preferredLogin);
+                    if (preferredBroadcaster is not null)
+                    {
+                        Logger.LogInformation("Using preferred channel {Channel} for campaign {Campaign}",
+                            preferredBroadcaster.Login, campaign.Name);
+                        return (campaign, preferredBroadcaster);
+                    }
+
+                    Logger.LogDebug(
+                        "Preferred channel {Channel} is not available for campaign {Campaign}; trying other channels.",
+                        preferredLogin, campaign.Name);
                 }
             }
 
@@ -1472,10 +1737,27 @@ public class TwitchBot : BaseBot<TwitchUser>
                 continue;
             }
 
-            // Sort the channels by viewers count
+            // Order manual (if present) > preferred channels > viewer count.
+            var directoryPreferredLogins = CollectPreferredLogins(manualChannel, preferredChannels);
+            var loginRanks = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            foreach (var priorityLogin in directoryPreferredLogins)
+            {
+                if (!loginRanks.ContainsKey(priorityLogin))
+                {
+                    loginRanks[priorityLogin] = loginRanks.Count;
+                }
+            }
+
             directoryEdges = directoryEdges
                 .Where(x => x?.Node is not null)
-                .OrderByDescending(x => x.Node!.ViewersCount)
+                .OrderBy(x =>
+                {
+                    var login = x.Node!.Broadcaster?.Login?.Trim();
+                    return login is not null && loginRanks.TryGetValue(login, out var rank)
+                        ? rank
+                        : int.MaxValue;
+                })
+                .ThenByDescending(x => x.Node!.ViewersCount)
                 .ToList();
             game.Streams!.Edges = directoryEdges;
 
@@ -1502,7 +1784,7 @@ public class TwitchBot : BaseBot<TwitchUser>
                         continue;
                     }
 
-                    if (availableDrops.Any(drop => drop.Id == campaign.Id))
+                    if (availableDrops.Any(drop => drop is not null && drop.Id == campaign.Id))
                     {
                         return (campaign, candidateBroadcaster);
                     }

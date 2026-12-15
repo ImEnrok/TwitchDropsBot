@@ -105,20 +105,19 @@ public class TwitchGqlRepository : BotRepository<TwitchUser>
 
             dropCampaigns.RemoveAll(x => x.Game is null);
 
-            var favouriteGames = new HashSet<string>(
-                (BotUser.FavouriteGames ?? Enumerable.Empty<string>())
-                    .Where(game => !string.IsNullOrWhiteSpace(game))
-                    .Select(game => game.Trim()),
-                StringComparer.OrdinalIgnoreCase);
+            var favouriteGames = (BotUser.FavouriteGames ?? Enumerable.Empty<string>())
+                .Where(game => !string.IsNullOrWhiteSpace(game))
+                .ToList();
+            var gameAliases = _botSettings.CurrentValue?.GameAliases;
 
             foreach (var dropCampaign in dropCampaigns)
             {
-                MarkFavouriteGame(dropCampaign.Game, favouriteGames);
+                MarkFavouriteGame(dropCampaign.Game, favouriteGames, gameAliases);
             }
 
             foreach (var rewardCampaign in rewardCampaigns)
             {
-                MarkFavouriteGame(rewardCampaign.Game, favouriteGames);
+                MarkFavouriteGame(rewardCampaign.Game, favouriteGames, gameAliases);
             }
 
             campaigns.AddRange(dropCampaigns);
@@ -135,15 +134,15 @@ public class TwitchGqlRepository : BotRepository<TwitchUser>
         return new List<AbstractCampaign>();
     }
 
-    private static void MarkFavouriteGame(Game? game, HashSet<string> favouriteGames)
+    private static void MarkFavouriteGame(Game? game, IReadOnlyList<string> favouriteGames,
+        IReadOnlyDictionary<string, string>? aliases)
     {
-        if (game is null)
+        if (game is null || favouriteGames.Count == 0)
         {
             return;
         }
 
-        var gameName = game.DisplayName ?? game.Name;
-        if (!string.IsNullOrWhiteSpace(gameName) && favouriteGames.Contains(gameName.Trim()))
+        if (GameNameMatcher.Matches(game, favouriteGames, aliases))
         {
             game.IsFavorite = true;
         }

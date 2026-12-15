@@ -17,6 +17,8 @@ public abstract class BaseBot<TUser> where TUser : BotUser
     private static readonly TimeSpan TransientDelayMin = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan TransientDelayMax = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan MaxTransientDelay = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan PausedPollInterval = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan PausedTickInterval = TimeSpan.FromMinutes(5);
 
     private readonly Dictionary<string, DateTime> _lastErrorNotificationsUtc = new(StringComparer.Ordinal);
     private readonly object _errorNotificationLock = new();
@@ -108,6 +110,31 @@ public abstract class BaseBot<TUser> where TUser : BotUser
 
                 try
                 {
+                    if (BotUser.IsPausedNow(BotSettings.CurrentValue, DateTime.Now))
+                    {
+                        BotUser.Close();
+                        BotUser.RetryAtUtc = null;
+                        BotUser.StatusMessage = BotUser.GetPauseReason(BotSettings.CurrentValue, DateTime.Now)
+                                                ?? FarmSchedule.PausedReason;
+                        BotUser.Status = BotStatus.Paused;
+                        Logger.LogDebug("Bot for {Login} is paused ({Reason}).", BotUser.Login, BotUser.StatusMessage);
+
+                        await WaitWhilePausedAsync(token);
+
+                        if (token.IsCancellationRequested)
+                        {
+                            break;
+                        }
+
+                        BotUser.StatusMessage = null;
+                        if (BotUser.Status == BotStatus.Paused)
+                        {
+                            BotUser.Status = BotStatus.Idle;
+                        }
+
+                        Logger.LogDebug("Bot for {Login} resumed.", BotUser.Login);
+                    }
+
                     await StartAsync();
                     waitingTime = TimeSpan.FromSeconds(20);
                 }
@@ -229,6 +256,52 @@ public abstract class BaseBot<TUser> where TUser : BotUser
             {
                 BotUser.Close();
                 BotUser.Status = BotStatus.Idle;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Called periodically while the bot is paused (for example to claim already earned drops).
+    /// </summary>
+    protected virtual Task OnPausedTickAsync() => Task.CompletedTask;
+
+    private async Task WaitWhilePausedAsync(CancellationToken token)
+    {
+        var elapsedSinceTick = TimeSpan.Zero;
+
+        while (!token.IsCancellationRequested && BotUser.IsPausedNow(BotSettings.CurrentValue, DateTime.Now))
+        {
+            var untilTick = PausedTickInterval - elapsedSinceTick;
+            var delay = untilTick < PausedPollInterval ? untilTick : PausedPollInterval;
+
+            if (delay > TimeSpan.Zero)
+            {
+                await Task.Delay(delay, token);
+                elapsedSinceTick += delay;
+            }
+
+            if (elapsedSinceTick < PausedTickInterval || token.IsCancellationRequested)
+            {
+                continue;
+            }
+
+            elapsedSinceTick = TimeSpan.Zero;
+
+            try
+            {
+                await OnPausedTickAsync();
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (TwitchAuthExpiredException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                Logger.LogWarning(ex, "Paused tick failed for {Login}", BotUser.Login);
             }
         }
     }
