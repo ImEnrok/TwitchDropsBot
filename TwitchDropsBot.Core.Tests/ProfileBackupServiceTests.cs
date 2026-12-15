@@ -458,6 +458,53 @@ public class ProfileBackupServiceTests
         Assert.False(string.IsNullOrWhiteSpace(error.Message));
     }
 
+    [Theory]
+    [InlineData("\"waitingSeconds\":29")]
+    [InlineData("\"waitingSeconds\":3601")]
+    [InlineData("\"waitingSeconds\":-5")]
+    [InlineData("\"attemptToWatch\":0")]
+    [InlineData("\"attemptToWatch\":21")]
+    [InlineData("\"logLevel\":-1")]
+    [InlineData("\"logLevel\":3")]
+    [InlineData("\"scheduleStart\":\"25:00\"")]
+    [InlineData("\"scheduleStart\":\"noon\"")]
+    [InlineData("\"scheduleEnd\":\"23:60\"")]
+    [InlineData("\"scheduleEnd\":\"24:00\"")]
+    [InlineData("\"scheduleEnabled\":true,\"scheduleStart\":\"\"")]
+    [InlineData("\"scheduleEnabled\":true,\"scheduleEnd\":\"  \"")]
+    public void ImportProfile_OutOfRangeOrInvalidSchedule_ThrowsDescriptiveError(string fragment)
+    {
+        var json = "{\"schemaVersion\":1,\"twitchSettings\":{\"twitchUsers\":[]}," + fragment + "}";
+
+        var error = Assert.Throws<InvalidDataException>(() => ProfileBackupService.ImportProfile(new BotSettings(), json));
+
+        Assert.False(string.IsNullOrWhiteSpace(error.Message));
+    }
+
+    [Theory]
+    [InlineData(30, 1, 0, "00:00", "23:59")]
+    [InlineData(3600, 20, 2, "08:00", "22:30")]
+    public void ImportProfile_BoundaryValues_AreAccepted(
+        double waitingSeconds,
+        int attemptToWatch,
+        int logLevel,
+        string scheduleStart,
+        string scheduleEnd)
+    {
+        var json = "{\"schemaVersion\":1," +
+                   $"\"waitingSeconds\":{waitingSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture)}," +
+                   $"\"attemptToWatch\":{attemptToWatch},\"logLevel\":{logLevel}," +
+                   $"\"scheduleStart\":\"{scheduleStart}\",\"scheduleEnd\":\"{scheduleEnd}\"}}";
+
+        var merged = ProfileBackupService.ImportProfile(new BotSettings(), json);
+
+        Assert.Equal(waitingSeconds, merged.WaitingSeconds);
+        Assert.Equal(attemptToWatch, merged.AttemptToWatch);
+        Assert.Equal(logLevel, merged.LogLevel);
+        Assert.Equal(scheduleStart, merged.ScheduleStart);
+        Assert.Equal(scheduleEnd, merged.ScheduleEnd);
+    }
+
     [Fact]
     public void ImportProfile_NullCurrent_Throws()
     {

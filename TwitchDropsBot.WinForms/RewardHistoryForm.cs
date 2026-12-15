@@ -152,6 +152,7 @@ namespace TwitchDropsBot.WinForms
 
             try
             {
+                _historyStore.Reload();
                 _entries = _login is null
                     ? _historyStore.GetAll()
                     : _historyStore.GetByLogin(_login);

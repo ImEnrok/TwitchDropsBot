@@ -237,6 +237,44 @@ public class RewardHistoryStoreTests : IDisposable
     }
 
     [Fact]
+    public void Reload_PicksUpEntriesAppendedExternallyWhileOpen()
+    {
+        var path = PathFor("reload.json");
+        var viewer = new RewardHistoryStore(path);
+        viewer.Append(DropEntry("alice", "drop-1"));
+        Assert.Single(viewer.GetAll());
+
+        var writer = new RewardHistoryStore(path);
+        Assert.True(writer.Append(RewardCodeEntry("alice", "CODE-NEW", new DateTime(2026, 1, 2, 4, 0, 0, DateTimeKind.Utc))));
+        Assert.Single(viewer.GetAll());
+
+        viewer.Reload();
+
+        var all = viewer.GetAll();
+        Assert.Equal(2, all.Count);
+        Assert.Contains(all, entry => entry.Code == "CODE-NEW");
+        Assert.Equal(2, viewer.GetByLogin("alice").Count);
+        // Dedupe keys are rebuilt from the reloaded file.
+        Assert.False(viewer.Append(RewardCodeEntry("alice", "CODE-NEW", new DateTime(2026, 1, 2, 4, 0, 0, DateTimeKind.Utc))));
+    }
+
+    [Fact]
+    public void Reload_WithCorruptFile_PreservesCurrentEntries()
+    {
+        var path = PathFor("reload-corrupt.json");
+        var store = new RewardHistoryStore(path);
+        store.Append(DropEntry("alice", "drop-1"));
+
+        File.WriteAllText(path, "{ broken json");
+        store.Reload();
+
+        var preserved = Assert.Single(store.GetAll());
+        Assert.Equal("drop-1", preserved.DropInstanceId);
+        Assert.True(store.Append(DropEntry("alice", "drop-2")));
+        Assert.Equal(2, new RewardHistoryStore(path).GetAll().Count);
+    }
+
+    [Fact]
     public void ExportCsv_WritesUtf8BomHeaderEscapingAndInvariantIsoTimestamp()
     {
         var csvPath = Path.Combine(_tempDir, "exports", "history.csv");

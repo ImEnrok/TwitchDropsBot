@@ -42,7 +42,7 @@ public sealed class RewardHistoryStore
     public RewardHistoryStore(string? filePath = null)
     {
         FilePath = string.IsNullOrWhiteSpace(filePath) ? GetDefaultPath() : filePath;
-        Load();
+        Reload();
     }
 
     public static string GetDefaultPath()
@@ -195,23 +195,27 @@ public sealed class RewardHistoryStore
         return string.Join('\u001F', login, source, dropInstanceId, code);
     }
 
-    private void Load()
+    /// <summary>
+    /// Re-reads the history file so long-lived readers (for example an open history dialog) pick up
+    /// entries appended by another store instance. Missing or empty files clear the in-memory list;
+    /// unreadable or corrupt files leave the current in-memory entries untouched.
+    /// </summary>
+    public void Reload()
     {
         lock (_lock)
         {
-            _entries.Clear();
-            _keys.Clear();
-
             try
             {
                 if (!File.Exists(FilePath))
                 {
+                    ReplaceLocked(new List<RewardHistoryEntry>(), new HashSet<string>(StringComparer.Ordinal));
                     return;
                 }
 
                 var content = File.ReadAllText(FilePath);
                 if (string.IsNullOrWhiteSpace(content))
                 {
+                    ReplaceLocked(new List<RewardHistoryEntry>(), new HashSet<string>(StringComparer.Ordinal));
                     return;
                 }
 
@@ -229,6 +233,8 @@ public sealed class RewardHistoryStore
                     return;
                 }
 
+                var loadedEntries = new List<RewardHistoryEntry>();
+                var loadedKeys = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var element in root.EnumerateArray())
                 {
                     if (element.ValueKind != JsonValueKind.Object)
@@ -253,17 +259,29 @@ public sealed class RewardHistoryStore
 
                     var normalized = Normalize(entry);
                     var key = BuildKey(normalized);
-                    if (_keys.Add(key))
+                    if (loadedKeys.Add(key))
                     {
-                        _entries.Add(normalized);
+                        loadedEntries.Add(normalized);
                     }
                 }
+
+                ReplaceLocked(loadedEntries, loadedKeys);
             }
             catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
             {
-                _entries.Clear();
-                _keys.Clear();
+                // Keep the current entries when the file cannot be read or parsed.
             }
+        }
+    }
+
+    private void ReplaceLocked(List<RewardHistoryEntry> entries, HashSet<string> keys)
+    {
+        _entries.Clear();
+        _entries.AddRange(entries);
+        _keys.Clear();
+        foreach (var key in keys)
+        {
+            _keys.Add(key);
         }
     }
 

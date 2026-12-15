@@ -110,6 +110,42 @@ public static class ProfileBackupService
                 $"Unsupported profile schema version {document.SchemaVersion}. Supported version is {ProfileSchemaVersion}.");
         }
 
+        if (double.IsNaN(document.WaitingSeconds) || double.IsInfinity(document.WaitingSeconds) ||
+            document.WaitingSeconds < SettingsDraftValidator.MinWaitingSeconds ||
+            document.WaitingSeconds > SettingsDraftValidator.MaxWaitingSeconds)
+        {
+            throw new InvalidDataException(
+                $"Waiting time must be between {SettingsDraftValidator.MinWaitingSeconds:0} and {SettingsDraftValidator.MaxWaitingSeconds:0} seconds.");
+        }
+
+        if (document.AttemptToWatch < SettingsDraftValidator.MinAttemptToWatch ||
+            document.AttemptToWatch > SettingsDraftValidator.MaxAttemptToWatch)
+        {
+            throw new InvalidDataException(
+                $"Attempt to watch must be between {SettingsDraftValidator.MinAttemptToWatch} and {SettingsDraftValidator.MaxAttemptToWatch}.");
+        }
+
+        if (document.LogLevel < SettingsDraftValidator.MinLogLevel ||
+            document.LogLevel > SettingsDraftValidator.MaxLogLevel)
+        {
+            throw new InvalidDataException(
+                $"Log level must be between {SettingsDraftValidator.MinLogLevel} and {SettingsDraftValidator.MaxLogLevel}.");
+        }
+
+        var startIsBlank = string.IsNullOrWhiteSpace(document.ScheduleStart);
+        if ((!startIsBlank || document.ScheduleEnabled) &&
+            !SettingsDraftValidator.TryNormalizeScheduleTime(document.ScheduleStart, out _))
+        {
+            throw new InvalidDataException("Schedule start must use HH:mm format (00:00-23:59).");
+        }
+
+        var endIsBlank = string.IsNullOrWhiteSpace(document.ScheduleEnd);
+        if ((!endIsBlank || document.ScheduleEnabled) &&
+            !SettingsDraftValidator.TryNormalizeScheduleTime(document.ScheduleEnd, out _))
+        {
+            throw new InvalidDataException("Schedule end must use HH:mm format (00:00-23:59).");
+        }
+
         return document;
     }
 
@@ -127,8 +163,12 @@ public static class ProfileBackupService
         current.Theme = string.IsNullOrWhiteSpace(document.Theme) ? "System" : document.Theme;
         current.Language = string.IsNullOrWhiteSpace(document.Language) ? "en" : document.Language;
         current.ScheduleEnabled = document.ScheduleEnabled;
-        current.ScheduleStart = document.ScheduleStart ?? "00:00";
-        current.ScheduleEnd = document.ScheduleEnd ?? "23:59";
+        current.ScheduleStart = SettingsDraftValidator.TryNormalizeScheduleTime(document.ScheduleStart, out var scheduleStart)
+            ? scheduleStart
+            : "00:00";
+        current.ScheduleEnd = SettingsDraftValidator.TryNormalizeScheduleTime(document.ScheduleEnd, out var scheduleEnd)
+            ? scheduleEnd
+            : "23:59";
         current.NotifyOnClaim = document.NotifyOnClaim;
         current.NotifyOnNewCampaign = document.NotifyOnNewCampaign;
         current.NotifyOnError = document.NotifyOnError;
