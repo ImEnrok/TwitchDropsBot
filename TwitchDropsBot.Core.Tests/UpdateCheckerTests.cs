@@ -583,4 +583,103 @@ public class UpdateCheckerTests
     {
         Assert.Equal(expectedAllowed, UpdateUrlSafety.IsAllowedReleasePageUrl(url));
     }
+
+    [Fact]
+    public void NormalizeDirectoryArgument_TrimsTrailingSeparatorAndPreservesRoot()
+    {
+        var pathWithSpaces = Path.Combine(Path.GetTempPath(), "TwitchDropsBot Test", "update-v1.3.0", "staging");
+        var withTrailing = pathWithSpaces + Path.DirectorySeparatorChar;
+
+        Assert.Equal(Path.TrimEndingDirectorySeparator(Path.GetFullPath(pathWithSpaces)), UpdateInstallerScript.NormalizeDirectoryArgument(withTrailing));
+        Assert.Equal(Path.TrimEndingDirectorySeparator(Path.GetFullPath(pathWithSpaces)), UpdateInstallerScript.NormalizeDirectoryArgument(pathWithSpaces));
+
+        var root = Path.GetPathRoot(Path.GetTempPath())!;
+        Assert.Equal(Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)), UpdateInstallerScript.NormalizeDirectoryArgument(root));
+    }
+
+    [Fact]
+    public void BuildPowerShellInstaller_QuotesNormalizedPathsWithoutTrailingSeparator()
+    {
+        var stagingWithTrailing = Path.Combine(Path.GetTempPath(), "TwitchDropsBot Test", "update-v1.3.0", "staging") + Path.DirectorySeparatorChar;
+        var installWithTrailing = Path.Combine(Path.GetTempPath(), "TwitchDropsBot O'Brien", "Install Dir") + Path.DirectorySeparatorChar;
+
+        var script = UpdateInstallerScript.BuildPowerShellInstaller(stagingWithTrailing, installWithTrailing, currentProcessId: 4242);
+
+        var expectedStaging = Path.TrimEndingDirectorySeparator(Path.GetFullPath(stagingWithTrailing)).Replace("'", "''");
+        var expectedInstall = Path.TrimEndingDirectorySeparator(Path.GetFullPath(installWithTrailing)).Replace("'", "''");
+        Assert.Contains($"$staging = '{expectedStaging}'", script);
+        Assert.Contains($"$install = '{expectedInstall}'", script);
+        Assert.Contains("$robocopyArgs = @($staging, $install, '/E', '/XD', 'logs', '/XF', 'config.json', 'config.json.*', '*.bak'", script);
+
+        var stagingLine = script.Split('\n').Single(line => line.StartsWith("$staging = ", StringComparison.Ordinal)).Trim();
+        var installLine = script.Split('\n').Single(line => line.StartsWith("$install = ", StringComparison.Ordinal)).Trim();
+        var stagingValue = stagingLine["$staging = '".Length..^1];
+        var installValue = installLine["$install = '".Length..^1];
+        Assert.False(stagingValue.EndsWith('\\') || stagingValue.EndsWith('/'), $"staging path keeps trailing separator: {stagingValue}");
+        Assert.False(installValue.EndsWith('\\') || installValue.EndsWith('/'), $"install path keeps trailing separator: {installValue}");
+    }
+
+    [Fact]
+    public void GeneratedInstallerScript_RobocopyCopiesWithSpacesAndPreservesConfigAndLogs()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        var root = Path.Combine(Path.GetTempPath(), "tdb update test " + Guid.NewGuid().ToString("N"));
+        var staging = Path.Combine(root, "staging dir") + Path.DirectorySeparatorChar;
+        var install = Path.Combine(root, "install dir") + Path.DirectorySeparatorChar;
+        var scriptPath = Path.Combine(root, "apply-update.ps1");
+        try
+        {
+            Directory.CreateDirectory(staging);
+            Directory.CreateDirectory(Path.Combine(staging, "logs"));
+            Directory.CreateDirectory(install);
+            Directory.CreateDirectory(Path.Combine(install, "logs"));
+            File.WriteAllText(Path.Combine(staging, "app.dll"), "new");
+            File.WriteAllText(Path.Combine(staging, "config.json"), "NEW");
+            File.WriteAllText(Path.Combine(staging, "config.json.bak"), "NEWBAK");
+            File.WriteAllText(Path.Combine(staging, "logs", "new.log"), "NEWLOG");
+            File.WriteAllText(Path.Combine(install, "config.json"), "KEEP");
+            File.WriteAllText(Path.Combine(install, "config.json.bak"), "KEEPBAK");
+            File.WriteAllText(Path.Combine(install, "logs", "old.log"), "KEEP_LOG");
+
+            var script = UpdateInstallerScript.BuildPowerShellInstaller(staging, install, currentProcessId: 999999);
+            File.WriteAllText(scriptPath, script, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+
+            var startInfo = new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = "powershell.exe",
+                Arguments = $"-NoProfile -ExecutionPolicy Bypass -File \"{scriptPath}\"",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+            using var process = System.Diagnostics.Process.Start(startInfo)!;
+            Assert.True(process.WaitForExit(30000), "PowerShell installer script did not finish in time.");
+            process.WaitForExit();
+
+            Assert.Equal("new", File.ReadAllText(Path.Combine(install, "app.dll")));
+            Assert.Equal("KEEP", File.ReadAllText(Path.Combine(install, "config.json")));
+            Assert.Equal("KEEPBAK", File.ReadAllText(Path.Combine(install, "config.json.bak")));
+            Assert.Equal("KEEP_LOG", File.ReadAllText(Path.Combine(install, "logs", "old.log")));
+            Assert.False(File.Exists(Path.Combine(install, "logs", "new.log")));
+
+            var log = File.ReadAllText(Path.Combine(root, "update.log"));
+            var match = System.Text.RegularExpressions.Regex.Match(log, @"robocopy exit code: (\d+)");
+            Assert.True(match.Success, $"robocopy exit code missing from log: {log}");
+            Assert.InRange(int.Parse(match.Groups[1].Value), 0, 7);
+        }
+        finally
+        {
+            try
+            {
+                if (Directory.Exists(root))
+                    Directory.Delete(root, recursive: true);
+            }
+            catch
+            {
+            }
+        }
+    }
 }

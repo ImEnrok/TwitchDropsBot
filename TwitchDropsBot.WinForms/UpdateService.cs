@@ -23,7 +23,7 @@ namespace TwitchDropsBot.WinForms
     /// </summary>
     public sealed class UpdateService
     {
-        private const string ExecutableName = "TwitchDropsBot.WinForms.exe";
+        private const string ExecutableName = UpdateInstallerScript.DefaultExecutableName;
         private static readonly TimeSpan DownloadTimeout = TimeSpan.FromMinutes(10);
         private static readonly Regex UnsafeTagChars = new(@"[^A-Za-z0-9._-]", RegexOptions.Compiled);
 
@@ -120,8 +120,8 @@ namespace TwitchDropsBot.WinForms
                 ExtractSafely(zipPath, stagingDirectory);
 
                 var executablePath = LocateExecutable(stagingDirectory);
-                var stagingRoot = Path.GetDirectoryName(executablePath)!;
-                var installDirectory = Path.GetFullPath(AppContext.BaseDirectory);
+                var stagingRoot = UpdateInstallerScript.NormalizeDirectoryArgument(Path.GetDirectoryName(executablePath)!);
+                var installDirectory = UpdateInstallerScript.NormalizeDirectoryArgument(AppContext.BaseDirectory);
                 var applyScriptPath = Path.Combine(updateDirectory, "apply-update.cmd");
                 var helperScriptPath = Path.Combine(updateDirectory, "apply-update.ps1");
 
@@ -260,69 +260,13 @@ namespace TwitchDropsBot.WinForms
             string installDirectory,
             int currentProcessId)
         {
-            var ps1 = BuildPowerShellInstaller(stagingDirectory, installDirectory, currentProcessId);
+            var ps1 = UpdateInstallerScript.BuildPowerShellInstaller(stagingDirectory, installDirectory, currentProcessId, ExecutableName);
             File.WriteAllText(helperScriptPath, ps1, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
 
             var cmd = "@echo off\r\n" +
                       "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"%~dp0apply-update.ps1\"\r\n" +
                       "exit /b %ERRORLEVEL%\r\n";
             File.WriteAllText(commandScriptPath, cmd, Encoding.ASCII);
-        }
-
-        internal static string BuildPowerShellInstaller(
-            string stagingDirectory,
-            string installDirectory,
-            int currentProcessId)
-        {
-            static string Quote(string value) => "'" + value.Replace("'", "''") + "'";
-
-            var staging = Quote(Path.GetFullPath(stagingDirectory));
-            var install = Quote(Path.GetFullPath(installDirectory));
-            var descriptor = new StringBuilder();
-
-            descriptor.AppendLine("$ErrorActionPreference = 'Continue'");
-            descriptor.AppendLine("$log = Join-Path $PSScriptRoot 'update.log'");
-            descriptor.AppendLine("function Write-UpdateLog([string]$message) {");
-            descriptor.AppendLine("    try { Add-Content -LiteralPath $log -Value (\"[{0}] {1}\" -f (Get-Date -Format 'o'), $message) -Encoding UTF8 } catch { }");
-            descriptor.AppendLine("}");
-            descriptor.AppendLine($"$pidToWait = {currentProcessId}");
-            descriptor.AppendLine($"$staging = {staging}");
-            descriptor.AppendLine($"$install = {install}");
-            descriptor.AppendLine($"$exeName = '{ExecutableName}'");
-            descriptor.AppendLine("Write-UpdateLog (\"Starting update for PID {0}\" -f $pidToWait)");
-            descriptor.AppendLine("try {");
-            descriptor.AppendLine("    $process = Get-Process -Id $pidToWait -ErrorAction SilentlyContinue");
-            descriptor.AppendLine("    if ($null -ne $process) {");
-            descriptor.AppendLine("        $exited = $process.WaitForExit(120000)");
-            descriptor.AppendLine("        if (-not $exited) {");
-            descriptor.AppendLine("            Write-UpdateLog 'Timed out waiting for the application to exit; aborting update.'");
-            descriptor.AppendLine("            exit 1");
-            descriptor.AppendLine("        }");
-            descriptor.AppendLine("    }");
-            descriptor.AppendLine("} catch {");
-            descriptor.AppendLine("    Write-UpdateLog (\"Wait error: {0}\" -f $_.Exception.Message)");
-            descriptor.AppendLine("}");
-            descriptor.AppendLine("Start-Sleep -Milliseconds 800");
-            descriptor.AppendLine("Write-UpdateLog (\"Copying files from {0} to {1}\" -f $staging, $install)");
-            descriptor.AppendLine("$robocopyArgs = @($staging, $install, '/E', '/XD', 'logs', '/XF', 'config.json', 'config.json.*', '*.bak', '/R:3', '/W:1', '/NFL', '/NDL', '/NP')");
-            descriptor.AppendLine("$robocopyOutput = & robocopy.exe @robocopyArgs 2>&1");
-            descriptor.AppendLine("$robocopyExitCode = $LASTEXITCODE");
-            descriptor.AppendLine("foreach ($line in @($robocopyOutput)) { Write-UpdateLog ([string]$line) }");
-            descriptor.AppendLine("Write-UpdateLog (\"robocopy exit code: {0}\" -f $robocopyExitCode)");
-            descriptor.AppendLine("if ($robocopyExitCode -ge 8) {");
-            descriptor.AppendLine("    Write-UpdateLog 'Update copy failed; application was not restarted.'");
-            descriptor.AppendLine("    exit 1");
-            descriptor.AppendLine("}");
-            descriptor.AppendLine("$exePath = Join-Path $install $exeName");
-            descriptor.AppendLine("Write-UpdateLog (\"Starting {0}\" -f $exePath)");
-            descriptor.AppendLine("try {");
-            descriptor.AppendLine("    Start-Process -FilePath $exePath -WorkingDirectory $install");
-            descriptor.AppendLine("    Write-UpdateLog 'Update applied; application restarted.'");
-            descriptor.AppendLine("} catch {");
-            descriptor.AppendLine("    Write-UpdateLog (\"Unable to restart application: {0}\" -f $_.Exception.Message)");
-            descriptor.AppendLine("    exit 1");
-            descriptor.AppendLine("}");
-            return descriptor.ToString();
         }
 
         private static string SanitizeTagForFolder(string? tag)

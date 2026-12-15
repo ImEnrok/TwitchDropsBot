@@ -83,7 +83,9 @@ The entrypoint runs as root only long enough to make `/app/Configuration` and `/
 
 Whenever a new version is ready, it is published on the [Releases](https://github.com/ImEnrok/TwitchDropsBot/releases) page.
 
-Every release includes a `SHA256SUMS.txt` file with SHA-256 checksums for all archives. Builds triggered manually from a development branch are published as prereleases and are not offered as stable updates.
+Every release includes a `SHA256SUMS.txt` file with SHA-256 checksums for all archives. Builds triggered manually from a development branch are published as prereleases (version `0.0.0-dev`) and are not offered as stable updates.
+
+Release tags must be numeric versions with 2 to 4 numeric parts, optionally prefixed with `v`, `c` or `release-` (for example `1.3.0`, `v1.3.0`, `c1.3.0` or `release-1.3.0`). The release workflow derives the build version from the tag, so the version shown by the app matches the tag used by the update checker. Unsupported tag formats fail the workflow before publishing.
 
 #### In-app updates (Windows)
 

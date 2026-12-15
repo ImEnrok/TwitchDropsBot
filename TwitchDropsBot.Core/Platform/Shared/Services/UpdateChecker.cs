@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
@@ -538,5 +539,85 @@ public static class UpdateUrlSafety
             return false;
         uri = parsed;
         return true;
+    }
+}
+
+/// <summary>
+/// Builds the PowerShell helper used to apply a staged update after the app exits.
+/// Directory arguments are normalized without a trailing separator because Windows PowerShell 5.1
+/// can turn a quoted path ending in a backslash (for example "C:\Program Files\App\") into a
+/// malformed native argument for robocopy.
+/// </summary>
+public static class UpdateInstallerScript
+{
+    public const string DefaultExecutableName = "TwitchDropsBot.WinForms.exe";
+
+    public static string NormalizeDirectoryArgument(string directory)
+    {
+        if (string.IsNullOrWhiteSpace(directory))
+            throw new ArgumentException("Directory path is required.", nameof(directory));
+
+        return Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory.Trim()));
+    }
+
+    public static string BuildPowerShellInstaller(
+        string stagingDirectory,
+        string installDirectory,
+        int currentProcessId,
+        string executableName = DefaultExecutableName)
+    {
+        if (string.IsNullOrWhiteSpace(executableName))
+            throw new ArgumentException("Executable name is required.", nameof(executableName));
+
+        static string Quote(string value) => "'" + value.Replace("'", "''") + "'";
+
+        var staging = Quote(NormalizeDirectoryArgument(stagingDirectory));
+        var install = Quote(NormalizeDirectoryArgument(installDirectory));
+        var exeName = Quote(executableName);
+        var descriptor = new StringBuilder();
+
+        descriptor.AppendLine("$ErrorActionPreference = 'Continue'");
+        descriptor.AppendLine("$log = Join-Path $PSScriptRoot 'update.log'");
+        descriptor.AppendLine("function Write-UpdateLog([string]$message) {");
+        descriptor.AppendLine("    try { Add-Content -LiteralPath $log -Value (\"[{0}] {1}\" -f (Get-Date -Format 'o'), $message) -Encoding UTF8 } catch { }");
+        descriptor.AppendLine("}");
+        descriptor.AppendLine($"$pidToWait = {currentProcessId}");
+        descriptor.AppendLine($"$staging = {staging}");
+        descriptor.AppendLine($"$install = {install}");
+        descriptor.AppendLine($"$exeName = {exeName}");
+        descriptor.AppendLine("Write-UpdateLog (\"Starting update for PID {0}\" -f $pidToWait)");
+        descriptor.AppendLine("try {");
+        descriptor.AppendLine("    $process = Get-Process -Id $pidToWait -ErrorAction SilentlyContinue");
+        descriptor.AppendLine("    if ($null -ne $process) {");
+        descriptor.AppendLine("        $exited = $process.WaitForExit(120000)");
+        descriptor.AppendLine("        if (-not $exited) {");
+        descriptor.AppendLine("            Write-UpdateLog 'Timed out waiting for the application to exit; aborting update.'");
+        descriptor.AppendLine("            exit 1");
+        descriptor.AppendLine("        }");
+        descriptor.AppendLine("    }");
+        descriptor.AppendLine("} catch {");
+        descriptor.AppendLine("    Write-UpdateLog (\"Wait error: {0}\" -f $_.Exception.Message)");
+        descriptor.AppendLine("}");
+        descriptor.AppendLine("Start-Sleep -Milliseconds 800");
+        descriptor.AppendLine("Write-UpdateLog (\"Copying files from {0} to {1}\" -f $staging, $install)");
+        descriptor.AppendLine("$robocopyArgs = @($staging, $install, '/E', '/XD', 'logs', '/XF', 'config.json', 'config.json.*', '*.bak', '/R:3', '/W:1', '/NFL', '/NDL', '/NP')");
+        descriptor.AppendLine("$robocopyOutput = & robocopy.exe @robocopyArgs 2>&1");
+        descriptor.AppendLine("$robocopyExitCode = $LASTEXITCODE");
+        descriptor.AppendLine("foreach ($line in @($robocopyOutput)) { Write-UpdateLog ([string]$line) }");
+        descriptor.AppendLine("Write-UpdateLog (\"robocopy exit code: {0}\" -f $robocopyExitCode)");
+        descriptor.AppendLine("if ($robocopyExitCode -ge 8) {");
+        descriptor.AppendLine("    Write-UpdateLog 'Update copy failed; application was not restarted.'");
+        descriptor.AppendLine("    exit 1");
+        descriptor.AppendLine("}");
+        descriptor.AppendLine("$exePath = Join-Path $install $exeName");
+        descriptor.AppendLine("Write-UpdateLog (\"Starting {0}\" -f $exePath)");
+        descriptor.AppendLine("try {");
+        descriptor.AppendLine("    Start-Process -FilePath $exePath -WorkingDirectory $install");
+        descriptor.AppendLine("    Write-UpdateLog 'Update applied; application restarted.'");
+        descriptor.AppendLine("} catch {");
+        descriptor.AppendLine("    Write-UpdateLog (\"Unable to restart application: {0}\" -f $_.Exception.Message)");
+        descriptor.AppendLine("    exit 1");
+        descriptor.AppendLine("}");
+        return descriptor.ToString();
     }
 }
