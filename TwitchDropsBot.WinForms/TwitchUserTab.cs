@@ -1222,6 +1222,18 @@ namespace TwitchDropsBot.WinForms
             };
             inventoryRefreshButton.Click += InventoryRefreshButton_Click;
 
+            var inventoryHistoryButton = new Button
+            {
+                Name = "inventoryHistoryButton",
+                Text = "History",
+                Dock = DockStyle.Fill,
+                Height = 28,
+                UseVisualStyleBackColor = true,
+                RightToLeft = RightToLeft.No,
+                TabIndex = 4
+            };
+            inventoryHistoryButton.Click += InventoryHistoryButton_Click;
+
             var header = new TableLayoutPanel
             {
                 Name = "inventoryHeaderPanel",
@@ -1229,14 +1241,14 @@ namespace TwitchDropsBot.WinForms
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
                 ColumnCount = 2,
-                RowCount = 5,
+                RowCount = 6,
                 RightToLeft = RightToLeft.No,
                 Margin = new Padding(0),
                 Padding = new Padding(0)
             };
             header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
             header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
-            for (var i = 0; i < 5; i++)
+            for (var i = 0; i < 6; i++)
             {
                 header.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             }
@@ -1253,6 +1265,8 @@ namespace TwitchDropsBot.WinForms
             header.SetColumnSpan(inventoryStatusLabel, 2);
             header.Controls.Add(inventoryRefreshButton, 0, 4);
             header.SetColumnSpan(inventoryRefreshButton, 2);
+            header.Controls.Add(inventoryHistoryButton, 0, 5);
+            header.SetColumnSpan(inventoryHistoryButton, 2);
 
             inventoryPanel = new Panel
             {
@@ -1459,6 +1473,37 @@ namespace TwitchDropsBot.WinForms
             catch (Exception ex)
             {
                 TryAppendLog($"Inventory refresh failed: {ex.Message}");
+            }
+        }
+
+        private void InventoryHistoryButton_Click(object? sender, EventArgs e)
+        {
+            try
+            {
+                ShowRewardHistory();
+            }
+            catch (Exception ex)
+            {
+                TryAppendLog($"Unable to open reward history: {ex.Message}");
+            }
+        }
+
+        public void ShowRewardHistory()
+        {
+            if (IsDisposedOrDisposing())
+            {
+                return;
+            }
+
+            using var form = new RewardHistoryForm(twitchUser?.Login);
+            var owner = FindForm();
+            if (owner is not null && !owner.IsDisposed && !owner.Disposing)
+            {
+                form.ShowDialog(owner);
+            }
+            else
+            {
+                form.ShowDialog();
             }
         }
 

@@ -53,6 +53,11 @@ namespace TwitchDropsBot.WinForms
         private TextBox _manualChannelTextBox = null!;
         private Label _noAccountsLabel = null!;
 
+        private Button _exportProfileButton = null!;
+        private Button _importProfileButton = null!;
+        private Button _fullBackupButton = null!;
+        private Button _restoreFullBackupButton = null!;
+
         private readonly List<AccountItem> _accounts = new();
         private string? _currentAccountKey;
         private bool _suppressAccountEvents;
@@ -143,7 +148,8 @@ namespace TwitchDropsBot.WinForms
             AddSection(BuildScheduleSection());
             AddSection(BuildAvoidGamesSection());
             AddSection(BuildAccountsSection());
-            // Additional sections (for example backup/restore) can be appended with AddSection(...).
+            AddSection(BuildBackupSection());
+            // Additional sections can be appended with AddSection(...).
 
             Controls.Add(_contentPanel);
             Controls.Add(buttonPanel);
@@ -469,6 +475,258 @@ namespace TwitchDropsBot.WinForms
             AddSpanRow(layout, hint);
 
             return CreateSectionGroup("Account channel preferences", layout);
+        }
+
+        private GroupBox BuildBackupSection()
+        {
+            var layout = CreateRowsLayout();
+
+            var buttonPanel = new FlowLayoutPanel
+            {
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Dock = DockStyle.Fill,
+                WrapContents = true,
+                Margin = new Padding(3)
+            };
+
+            _exportProfileButton = new Button
+            {
+                Name = "exportProfileButton",
+                Text = "Export profile (no secrets)",
+                AutoSize = true
+            };
+            _exportProfileButton.Click += ExportProfileButton_Click;
+
+            _importProfileButton = new Button
+            {
+                Name = "importProfileButton",
+                Text = "Import profile",
+                AutoSize = true
+            };
+            _importProfileButton.Click += ImportProfileButton_Click;
+
+            _fullBackupButton = new Button
+            {
+                Name = "fullBackupButton",
+                Text = "Full backup (includes tokens)",
+                AutoSize = true
+            };
+            _fullBackupButton.Click += FullBackupButton_Click;
+
+            _restoreFullBackupButton = new Button
+            {
+                Name = "restoreFullBackupButton",
+                Text = "Restore full backup",
+                AutoSize = true
+            };
+            _restoreFullBackupButton.Click += RestoreFullBackupButton_Click;
+
+            buttonPanel.Controls.Add(_exportProfileButton);
+            buttonPanel.Controls.Add(_importProfileButton);
+            buttonPanel.Controls.Add(_fullBackupButton);
+            buttonPanel.Controls.Add(_restoreFullBackupButton);
+            AddSpanRow(layout, buttonPanel, stretch: true);
+
+            var hint = new Label
+            {
+                Text = "Profile export contains preferences only: no tokens, secret IDs or webhook URLs. A full backup contains all settings including secrets, so keep the file private.",
+                AutoSize = true,
+                MaximumSize = new Size(700, 0),
+                ForeColor = SystemColors.GrayText
+            };
+            AddSpanRow(layout, hint);
+
+            return CreateSectionGroup("Backup and restore", layout);
+        }
+
+        private void ExportProfileButton_Click(object? sender, EventArgs e)
+        {
+            try
+            {
+                using var dialog = new SaveFileDialog
+                {
+                    Title = "Export profile",
+                    Filter = "JSON files (*.json)|*.json|All files (*.*)|*.*",
+                    DefaultExt = "json",
+                    AddExtension = true,
+                    OverwritePrompt = true,
+                    RestoreDirectory = true,
+                    FileName = "twitch-drops-profile.json"
+                };
+                if (dialog.ShowDialog(this) != DialogResult.OK)
+                    return;
+
+                var json = ProfileBackupService.ExportProfile(_settingsManager.Read());
+                File.WriteAllText(dialog.FileName, json);
+                MessageBox.Show(
+                    this,
+                    "Profile exported without tokens, secret IDs or webhook URLs.",
+                    "Export profile",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Information);
+            }
+            catch (Exception ex)
+            {
+                ShowBackupError("Export profile", ex);
+            }
+        }
+
+        private void ImportProfileButton_Click(object? sender, EventArgs e)
+        {
+            try
+            {
+                using var dialog = new OpenFileDialog
+                {
+                    Title = "Import profile",
+                    Filter = "JSON files (*.json)|*.json|All files (*.*)|*.*",
+                    CheckFileExists = true,
+                    Multiselect = false,
+                    RestoreDirectory = true
+                };
+                if (dialog.ShowDialog(this) != DialogResult.OK)
+                    return;
+
+                var confirm = MessageBox.Show(
+                    this,
+                    "Import profile?" + Environment.NewLine + Environment.NewLine +
+                    "Non-secret settings in this dialog will be overwritten from the profile and unsaved changes will be discarded. " +
+                    "Existing tokens and secrets are kept for matching accounts. New accounts are added disabled and local accounts not in the profile are kept." +
+                    Environment.NewLine + Environment.NewLine +
+                    "Restart the app after importing to apply all settings. Continue?",
+                    "Import profile",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Question);
+                if (confirm != DialogResult.Yes)
+                    return;
+
+                var json = File.ReadAllText(dialog.FileName);
+                var current = _settingsManager.Read();
+                var merged = ProfileBackupService.ImportProfile(current, json);
+                _settingsManager.Save(merged);
+
+                var twitchCount = merged.TwitchSettings?.TwitchUsers?.Count ?? 0;
+                var kickCount = merged.KickSettings?.KickUsers?.Count ?? 0;
+                MessageBox.Show(
+                    this,
+                    $"Profile imported ({twitchCount} Twitch account(s), {kickCount} Kick account(s)). New accounts stay disabled until their secrets are configured." +
+                    Environment.NewLine + Environment.NewLine +
+                    "Restart the app to apply all settings.",
+                    "Import profile",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Information);
+
+                DialogResult = DialogResult.OK;
+                Close();
+            }
+            catch (Exception ex)
+            {
+                ShowBackupError("Import profile", ex);
+            }
+        }
+
+        private void FullBackupButton_Click(object? sender, EventArgs e)
+        {
+            try
+            {
+                var warning = MessageBox.Show(
+                    this,
+                    "A full backup contains tokens, secret IDs and webhook URLs in readable form." + Environment.NewLine + Environment.NewLine +
+                    "Keep the backup file private and delete it when it is no longer needed. Continue?",
+                    "Full backup",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Warning);
+                if (warning != DialogResult.Yes)
+                    return;
+
+                using var dialog = new SaveFileDialog
+                {
+                    Title = "Full backup",
+                    Filter = "JSON files (*.json)|*.json|All files (*.*)|*.*",
+                    DefaultExt = "json",
+                    AddExtension = true,
+                    OverwritePrompt = true,
+                    RestoreDirectory = true,
+                    FileName = "twitch-drops-full-backup.json"
+                };
+                if (dialog.ShowDialog(this) != DialogResult.OK)
+                    return;
+
+                var json = ProfileBackupService.ExportFullBackup(_settingsManager.Read());
+                File.WriteAllText(dialog.FileName, json);
+                MessageBox.Show(
+                    this,
+                    "Full backup exported. The file contains secrets; store it securely.",
+                    "Full backup",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Information);
+            }
+            catch (Exception ex)
+            {
+                ShowBackupError("Full backup", ex);
+            }
+        }
+
+        private void RestoreFullBackupButton_Click(object? sender, EventArgs e)
+        {
+            try
+            {
+                using var dialog = new OpenFileDialog
+                {
+                    Title = "Restore full backup",
+                    Filter = "JSON files (*.json)|*.json|All files (*.*)|*.*",
+                    CheckFileExists = true,
+                    Multiselect = false,
+                    RestoreDirectory = true
+                };
+                if (dialog.ShowDialog(this) != DialogResult.OK)
+                    return;
+
+                var confirm = MessageBox.Show(
+                    this,
+                    "Restore full backup?" + Environment.NewLine + Environment.NewLine +
+                    "This replaces ALL current settings, including tokens, secret IDs and webhook URLs, with the contents of the backup file. " +
+                    "Unsaved changes in this dialog will be discarded." + Environment.NewLine + Environment.NewLine +
+                    "Restart the app after restoring to apply all settings. Continue?",
+                    "Restore full backup",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Warning);
+                if (confirm != DialogResult.Yes)
+                    return;
+
+                var json = File.ReadAllText(dialog.FileName);
+                var restored = ProfileBackupService.ImportFullBackup(json);
+                _settingsManager.Save(restored);
+
+                MessageBox.Show(
+                    this,
+                    "Full backup restored. Restart the app to apply all settings.",
+                    "Restore full backup",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Information);
+
+                DialogResult = DialogResult.OK;
+                Close();
+            }
+            catch (Exception ex)
+            {
+                ShowBackupError("Restore full backup", ex);
+            }
+        }
+
+        private void ShowBackupError(string title, Exception ex)
+        {
+            // Never log or display secret values; validation messages from the backup service are safe.
+            _logger?.LogError("Backup operation failed ({Operation}, {ErrorType}).", title, ex.GetType().Name);
+            var message = ex is InvalidDataException
+                ? ex.Message
+                : "The operation failed. Details were written to the log.";
+            MessageBox.Show(
+                this,
+                message,
+                title,
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Error);
         }
 
         private void LoadDraftIntoUi()

@@ -37,19 +37,35 @@ public class TwitchBot : BaseBot<TwitchUser>
     private readonly ClaimConfirmationTracker _unconfirmedDropClaims = new();
     private readonly SemaphoreSlim _inventoryClaimLock = new(1, 1);
     private readonly SemaphoreSlim _inventorySnapshotLock = new(1, 1);
+    private readonly RewardHistoryStore _rewardHistoryStore;
 
     public TwitchBot(
         TwitchUser user,
         ILogger logger,
         NotificationService notificationService,
-        IOptionsMonitor<BotSettings> botSettings
+        IOptionsMonitor<BotSettings> botSettings,
+        RewardHistoryStore? historyStore = null
     ) : base(user, logger, notificationService, botSettings)
     {
         finishedCampaigns = new List<AbstractCampaign>();
 
         _botSettings = botSettings;
+        _rewardHistoryStore = historyStore ?? new RewardHistoryStore();
 
         _gamesToCheck = new List<string>();
+    }
+
+    private void RecordRewardHistory(RewardHistoryEntry entry)
+    {
+        try
+        {
+            _rewardHistoryStore.Append(entry);
+        }
+        catch (Exception e)
+        {
+            // History persistence must never break claiming; never log reward code values.
+            Logger.LogWarning(e, "Failed to record reward history for {ItemName}", entry.ItemName);
+        }
     }
 
     public override List<String> GetUserFavoriteGames()
@@ -2060,8 +2076,21 @@ public class TwitchBot : BaseBot<TwitchUser>
                 var gameName = campaign.Game?.DisplayName ?? campaign.Game?.Name ?? "Unknown Game";
                 var itemName = item.Name ?? "Unknown Item";
                 var itemImage = item.ThumbnailURL ?? campaign.Game?.BoxArtUrl ?? string.Empty;
+                var campaignName = campaign.Name ?? "Unknown Campaign";
                 var uniqueKey = $"twitch-{BotUser.Login}-{campaign.Id}";
-                await NotificationService.SendClaimNotification(BotUser, gameName, campaign.Name ?? "Unknown Campaign", itemName, itemImage, uniqueKey, rewardCampaignCode.Value);
+                RecordRewardHistory(new RewardHistoryEntry
+                {
+                    TimestampUtc = DateTime.UtcNow,
+                    Login = BotUser.Login ?? string.Empty,
+                    GameName = gameName,
+                    CampaignName = campaignName,
+                    ItemName = itemName,
+                    DropInstanceId = null,
+                    Code = rewardCampaignCode.Value,
+                    Source = "reward_code",
+                    ImageUrl = itemImage
+                });
+                await NotificationService.SendClaimNotification(BotUser, gameName, campaignName, itemName, itemImage, uniqueKey, rewardCampaignCode.Value);
             }
             catch (OperationCanceledException) when (RunCancellationToken.IsCancellationRequested)
             {
@@ -2149,6 +2178,18 @@ public class TwitchBot : BaseBot<TwitchUser>
                 .All(d => d!.Self?.IsClaimed == true) ?? false;
             var gameName = dropCampaignInProgress.Game?.DisplayName ?? dropCampaignInProgress.Game?.Name ?? "Unknown Game";
             var uniqueKey = $"twitch-{BotUser.Login}-{dropCampaignInProgress.Id}";
+            RecordRewardHistory(new RewardHistoryEntry
+            {
+                TimestampUtc = DateTime.UtcNow,
+                Login = BotUser.Login ?? string.Empty,
+                GameName = gameName,
+                CampaignName = dropCampaignInProgress.Name ?? "Unknown Campaign",
+                ItemName = itemName,
+                DropInstanceId = dropInstanceId,
+                Code = null,
+                Source = "drop",
+                ImageUrl = itemImage
+            });
             Logger.LogInformation("Claimed {ItemName} for {CampaignName}", itemName, dropCampaignInProgress.Name);
             await NotificationService.SendClaimNotification(BotUser, gameName, dropCampaignInProgress.Name, itemName, itemImage, uniqueKey, isLastDrop: isLastDrop, dropInstanceId: dropInstanceId);
         }

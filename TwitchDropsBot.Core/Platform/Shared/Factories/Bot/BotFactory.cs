@@ -12,16 +12,21 @@ public class BotFactory
 
     private readonly NotificationService _notificationService;
     private readonly IOptionsMonitor<BotSettings> _botSettings;
+    private readonly RewardHistoryStore? _rewardHistoryStore;
     
-    public BotFactory(NotificationService notificationService, IOptionsMonitor<BotSettings> botSettings)
+    public BotFactory(
+        NotificationService notificationService,
+        IOptionsMonitor<BotSettings> botSettings,
+        RewardHistoryStore? rewardHistoryStore = null)
     {
         _notificationService = notificationService;
         _botSettings = botSettings;
+        _rewardHistoryStore = rewardHistoryStore;
     }
 
     public TwitchBot CreateTwitchBot(TwitchUser user, ILogger logger)
     {
-        return new TwitchBot(user, logger, _notificationService, _botSettings); 
+        return new TwitchBot(user, logger, _notificationService, _botSettings, _rewardHistoryStore); 
     }
 
     public KickBot CreateKickBot(KickUser user, ILogger logger)

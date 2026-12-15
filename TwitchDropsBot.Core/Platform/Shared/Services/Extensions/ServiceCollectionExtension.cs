@@ -19,6 +19,7 @@ public static class ServiceCollectionExtension
     public static IServiceCollection AddBotService(this IServiceCollection services)
     {
         services.AddSingleton<NotificationService>();
+        services.AddSingleton(_ => new RewardHistoryStore());
         services.AddSingleton<BrowserService>();
         services.AddSingleton<UserFactory>();
         services.AddSingleton<BotFactory>();
