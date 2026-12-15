@@ -17,6 +17,15 @@ namespace TwitchDropsBot.Core.Platform.Twitch.WatchManager;
 
 public class WatchRequest : ITwitchWatchManager
 {
+    private static readonly HttpClient SharedHttpClient = new(new SocketsHttpHandler
+    {
+        PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+        MaxConnectionsPerServer = 10,
+    })
+    {
+        Timeout = TimeSpan.FromSeconds(20),
+    };
+
     public TwitchUser BotUser { get; }
     private ILogger _logger;
 
@@ -45,8 +54,7 @@ public class WatchRequest : ITwitchWatchManager
     public async Task WatchStreamAsync(User broadcaster, Game game)
     {
         DateTime requestTime = DateTime.Now;
-        HttpClient client = new HttpClient();
-        client.DefaultRequestHeaders.Add("Connection", "close");
+        HttpClient client = SharedHttpClient;
 
         try
         {
@@ -60,7 +68,7 @@ public class WatchRequest : ITwitchWatchManager
                     var requestBroadcastQualitiesURL =
                         $"https://usher.ttvnw.net/api/channel/hls/{broadcaster.Login}.m3u8?sig={streamPlaybackAccessToken!.Signature}&token={streamPlaybackAccessToken!.Value}";
 
-                    HttpResponseMessage response = await client.GetAsync(requestBroadcastQualitiesURL);
+                    using HttpResponseMessage response = await client.GetAsync(requestBroadcastQualitiesURL);
                     response.EnsureSuccessStatusCode();
                     string responseBody = await response.Content.ReadAsStringAsync();
 
@@ -90,15 +98,15 @@ public class WatchRequest : ITwitchWatchManager
                     }
                 }
 
-                HttpResponseMessage response2 = await client.GetAsync(streamUrl);
+                using HttpResponseMessage response2 = await client.GetAsync(streamUrl);
                 response2.EnsureSuccessStatusCode();
                 string responseBody2 = await response2.Content.ReadAsStringAsync();
 
                 string[] lines2 = responseBody2.Split("\n");
                 string lastLine2 = lines2[lines2.Length - 2];
 
-                HttpResponseMessage response3 =
-                    await client.SendAsync(new HttpRequestMessage(HttpMethod.Head, lastLine2));
+                using var headRequest = new HttpRequestMessage(HttpMethod.Head, lastLine2);
+                using HttpResponseMessage response3 = await client.SendAsync(headRequest);
                 response3.EnsureSuccessStatusCode();
             }
 

@@ -106,7 +106,8 @@ public class DropsReward
     public string RedemptionURL { get; set; }
 
     [JsonPropertyName("distributionType")]
-    public DistributionType DistributionType { get; set; }
+    [JsonConverter(typeof(DistributionTypeJsonConverter))]
+    public DistributionType DistributionType { get; set; } = DistributionType.UNKNOWN;
 
     [JsonPropertyName("accountLinkURL")]
     public string AccountLinkURL { get; set; }

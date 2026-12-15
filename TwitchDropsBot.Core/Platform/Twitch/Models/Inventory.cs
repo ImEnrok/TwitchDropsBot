@@ -12,6 +12,9 @@ public class Inventory
 
     [JsonPropertyName("earnedDropRewards")]
     public EarnedDropRewardConnection EarnedDropRewards { get; set; }
+
+    [JsonPropertyName("rewardValue")]
+    public RewardCampaignCode? RewardValue { get; set; }
 }
 
 public class EarnedDropRewardConnection

@@ -8,6 +8,7 @@ using TwitchDropsBot.Core.Platform.Shared.Settings;
 using TwitchDropsBot.Core.Platform.Twitch.Models;
 using TwitchDropsBot.Core.Platform.Twitch.Models.Abstractions;
 using TwitchDropsBot.Core.Platform.Twitch.Models.Extensions;
+using TwitchDropsBot.Core.Platform.Twitch.Services;
 using TwitchDropsBot.Core.Platform.Twitch.Settings;
 using TwitchDropsBot.Core.Platform.Twitch.Utils;
 
@@ -59,6 +60,13 @@ public class TwitchBot : BaseBot<TwitchUser>
 
     protected override async Task StartAsync()
     {
+        var isTokenValid = await TwitchAuthService.ValidateTokenAsync(BotUser.ClientSecret, RunCancellationToken);
+        if (!isTokenValid)
+        {
+            throw new TwitchAuthExpiredException(
+                "Twitch token is invalid or expired. Re-authenticate and press Reload.");
+        }
+
         // Refresh data
         var userFavoriteGames = GetUserFavoriteGames();
 

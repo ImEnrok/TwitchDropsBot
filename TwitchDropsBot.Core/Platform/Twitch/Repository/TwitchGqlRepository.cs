@@ -1,4 +1,5 @@
-﻿using System.Net.Http.Headers;
+﻿using System.Net;
+using System.Net.Http.Headers;
 using System.Text.Json;
 using FuzzySharp;
 using GraphQL;
@@ -6,6 +7,7 @@ using GraphQL.Client.Http;
 using GraphQL.Client.Serializer.SystemTextJson;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using TwitchDropsBot.Core.Platform.Shared.Exceptions;
 using TwitchDropsBot.Core.Platform.Shared.Repository;
 using TwitchDropsBot.Core.Platform.Shared.Settings;
 using TwitchDropsBot.Core.Platform.Twitch.Bot;
@@ -19,15 +21,26 @@ namespace TwitchDropsBot.Core.Platform.Twitch.Repository;
 
 public class TwitchGqlRepository : BotRepository<TwitchUser>
 {
+    private static readonly HttpClient MobileHttpClient = new(new SocketsHttpHandler
+    {
+        PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+        MaxConnectionsPerServer = 10,
+    })
+    {
+        Timeout = TimeSpan.FromSeconds(20),
+    };
+
     private TwitchDevice twitchDevice = Constant.TwitchDevice;
     private GraphQLHttpClient graphQLClient;
     private string clientSessionId;
-    private BotSettings config;
+    private readonly IOptionsMonitor<BotSettings> _botSettings;
     private JsonElement postmanCollection;
     private static readonly object _postmanLock = new object();
     private TwitchHttpService twitchHttpServiceGql;
-    private readonly int requestLimit = 5;
+    private readonly GqlRetryPolicy _retryPolicy = new();
     private ILogger _logger;
+
+    private int LogLevel => _botSettings.CurrentValue.LogLevel;
 
     public TwitchGqlRepository(TwitchUser twitchUser, ILogger logger, IOptionsMonitor<BotSettings> botSettings)
     {
@@ -35,7 +48,7 @@ public class TwitchGqlRepository : BotRepository<TwitchUser>
 
         clientSessionId = GenerateClientSessionId("0123456789abcdef", 16);
 
-        config = botSettings.CurrentValue;
+        _botSettings = botSettings;
         twitchHttpServiceGql = new TwitchHttpService(twitchUser);
 
         _logger = logger;
@@ -43,6 +56,12 @@ public class TwitchGqlRepository : BotRepository<TwitchUser>
         graphQLClient =
             new GraphQLHttpClient("https://gql.twitch.tv/gql", new SystemTextJsonSerializer(),
                 twitchHttpServiceGql.HttpClient);
+
+        twitchHttpServiceGql.HttpClient.DefaultRequestHeaders.TryAddWithoutValidation("client-session-id", clientSessionId);
+        if (!string.IsNullOrEmpty(BotUser.UniqueId))
+        {
+            twitchHttpServiceGql.HttpClient.DefaultRequestHeaders.TryAddWithoutValidation("x-device-id", BotUser.UniqueId);
+        }
 
         lock (_postmanLock)
         {
@@ -56,20 +75,23 @@ public class TwitchGqlRepository : BotRepository<TwitchUser>
     {
         var query = CreateQuery("ViewerDropsDashboard");
 
-        dynamic? resp = await DoGQLRequestAsync(query);
+        var response = await DoGQLRequestAsync(query);
+        var data = response?.Data;
 
-        if (resp != null)
+        if (data != null)
         {
             List<AbstractCampaign> campaigns = new List<AbstractCampaign>();
-            List<DropCampaign> dropCampaigns = resp.Data.CurrentUser.DropCampaigns ?? new List<DropCampaign>();
-            List<RewardCampaign> rewardCampaigns = resp.Data.RewardCampaignsAvailableToUser;
+            List<DropCampaign> dropCampaigns = data.CurrentUser?.DropCampaigns ?? new List<DropCampaign>();
+            List<RewardCampaign> rewardCampaigns = data.RewardCampaignsAvailableToUser ?? new List<RewardCampaign>();
 
-            dropCampaigns = dropCampaigns.FindAll(dropCampaign => dropCampaign is { Status: "ACTIVE" });
-            rewardCampaigns.RemoveAll(campaign => campaign.Game == null);
+            dropCampaigns = dropCampaigns
+                .Where(dropCampaign => dropCampaign is { Status: "ACTIVE" })
+                .ToList();
+            rewardCampaigns.RemoveAll(campaign => campaign is null || campaign.Game is null);
 
-            //Select only campaigns with minute watched goal
-            rewardCampaigns =
-                rewardCampaigns.FindAll(rewardCampaign => rewardCampaign.UnlockRequirements?.MinuteWatchedGoal != 0);
+            // Select only campaigns with a minute watched goal
+            rewardCampaigns = rewardCampaigns.FindAll(rewardCampaign =>
+                rewardCampaign.UnlockRequirements?.MinuteWatchedGoal is int minuteWatchedGoal && minuteWatchedGoal != 0);
 
             var noGames = dropCampaigns.FindAll(x => x.Game is null);
             _logger.LogInformation("{noGames.Count} campaign with no game bind to it", noGames.Count);
@@ -79,29 +101,28 @@ public class TwitchGqlRepository : BotRepository<TwitchUser>
             }
 
             dropCampaigns.RemoveAll(x => x.Game is null);
-            
-            var favGame = (from game in BotUser.FavouriteGames select game.ToLower()).Distinct();
-            var favGamesSet = favGame;
+
+            var favouriteGames = new HashSet<string>(
+                (BotUser.FavouriteGames ?? Enumerable.Empty<string>())
+                    .Where(game => !string.IsNullOrWhiteSpace(game))
+                    .Select(game => game.Trim()),
+                StringComparer.OrdinalIgnoreCase);
 
             foreach (var dropCampaign in dropCampaigns)
             {
-                if (favGamesSet.Contains(dropCampaign.Game.DisplayName.ToLower()))
-                {
-                    dropCampaign.Game.IsFavorite = true;
-                }
+                MarkFavouriteGame(dropCampaign.Game, favouriteGames);
             }
 
             foreach (var rewardCampaign in rewardCampaigns)
             {
-                if (favGamesSet.Contains(rewardCampaign.Game.DisplayName.ToLower()))
-                {
-                    rewardCampaign.Game.IsFavorite = true;
-                }
+                MarkFavouriteGame(rewardCampaign.Game, favouriteGames);
             }
 
             campaigns.AddRange(dropCampaigns);
 
-            rewardCampaigns = rewardCampaigns.OrderBy(x => x.UnlockRequirements.MinuteWatchedGoal).ToList();
+            rewardCampaigns = rewardCampaigns
+                .OrderBy(x => x.UnlockRequirements?.MinuteWatchedGoal ?? int.MaxValue)
+                .ToList();
 
             campaigns.AddRange(rewardCampaigns);
 
@@ -109,6 +130,20 @@ public class TwitchGqlRepository : BotRepository<TwitchUser>
         }
 
         return new List<AbstractCampaign>();
+    }
+
+    private static void MarkFavouriteGame(Game? game, HashSet<string> favouriteGames)
+    {
+        if (game is null)
+        {
+            return;
+        }
+
+        var gameName = game.DisplayName ?? game.Name;
+        if (!string.IsNullOrWhiteSpace(gameName) && favouriteGames.Contains(gameName.Trim()))
+        {
+            game.IsFavorite = true;
+        }
     }
 
     public async Task<DropCampaign?> FetchTimeBasedDropsAsync(string dropId)
@@ -121,22 +156,23 @@ public class TwitchGqlRepository : BotRepository<TwitchUser>
             variables["dropID"] = dropId;
         }
 
-        dynamic? resp = await DoGQLRequestAsync(query);
+        var response = await DoGQLRequestAsync(query);
+        var dropCampaign = response?.Data?.User?.DropCampaign;
 
-        if (resp != null && resp.Data.User.DropCampaign != null)
+        if (dropCampaign != null)
         {
-            DropCampaign dropCampaign = resp.Data.User.DropCampaign;
-
             if (dropCampaign.Id != dropId)
             {
                 _logger.LogError("The drop ID does not match the drop campaign ID.");
             }
 
-            if (dropCampaign.TimeBasedDrops.Any(drop => drop.RequiredSubs != 0))
+            dropCampaign.TimeBasedDrops ??= new List<TimeBasedDrop>();
+
+            if (dropCampaign.TimeBasedDrops.Any(drop => drop is null || drop.RequiredSubs != 0))
             {
                 _logger.LogInformation("{dropCampaign.Name} Removing time based drops that require subscription...",
                     dropCampaign.Name);
-                dropCampaign.TimeBasedDrops.RemoveAll(drop => drop.RequiredSubs != 0);
+                dropCampaign.TimeBasedDrops.RemoveAll(drop => drop is null || drop.RequiredSubs != 0);
             }
 
             return dropCampaign;
@@ -153,19 +189,24 @@ public class TwitchGqlRepository : BotRepository<TwitchUser>
             variables["fetchRewardCampaigns"] = true;
         }
 
-        dynamic? resp = await DoGQLRequestAsync(query);
+        var response = await DoGQLRequestAsync(query);
 
-        Inventory? inventory = resp?.Data.CurrentUser.Inventory;
-
-        if (inventory?.DropCampaignsInProgress is null)
+        Inventory? inventory = response?.Data?.CurrentUser?.Inventory;
+        if (inventory is null)
         {
-            inventory.DropCampaignsInProgress = new List<DropCampaign>();
+            return null;
         }
+
+        inventory.DropCampaignsInProgress ??= new List<DropCampaign>();
+        inventory.DropCampaignsInProgress.RemoveAll(dropCampaign => dropCampaign is null);
 
         foreach (var dropCampaign in inventory.DropCampaignsInProgress)
         {
-            dropCampaign.TimeBasedDrops =
-                dropCampaign.TimeBasedDrops.OrderBy(drop => drop.RequiredMinutesWatched).ToList();
+            dropCampaign.TimeBasedDrops ??= new List<TimeBasedDrop>();
+            dropCampaign.TimeBasedDrops = dropCampaign.TimeBasedDrops
+                .Where(drop => drop is not null)
+                .OrderBy(drop => drop.RequiredMinutesWatched)
+                .ToList();
 
             if (dropCampaign.Game is not null && string.IsNullOrEmpty(dropCampaign.Game.DisplayName))
             {
@@ -185,11 +226,9 @@ public class TwitchGqlRepository : BotRepository<TwitchUser>
             variables["limit"] = limit;
         }
 
-        dynamic? resp = await DoGQLRequestAsync(query);
+        var response = await DoGQLRequestAsync(query);
 
-        var notifications = resp?.Data.CurrentUser.Notifications;
-
-        return notifications;
+        return response?.Data?.CurrentUser?.Notifications;
     }
 
     public async Task<Game?> FetchDirectoryPageGameAsync(string slug, bool mustHaveDrops)
@@ -214,9 +253,9 @@ public class TwitchGqlRepository : BotRepository<TwitchUser>
             }
         }
 
-        dynamic? resp = await DoGQLRequestAsync(query);
+        var response = await DoGQLRequestAsync(query);
 
-        return resp?.Data.Game;
+        return response?.Data?.Game;
     }
 
     public async Task<Game?> FetchGameByNameAsync(string name)
@@ -237,9 +276,9 @@ public class TwitchGqlRepository : BotRepository<TwitchUser>
             }
         };
 
-        dynamic? resp = await DoGQLRequestAsync(query);
+        var response = await DoGQLRequestAsync(query);
 
-        return resp?.Data.Game;
+        return response?.Data?.Game;
     }
 
     public async Task<PlaybackAccessToken?> FetchPlaybackAccessTokenAsync(string login)
@@ -251,9 +290,9 @@ public class TwitchGqlRepository : BotRepository<TwitchUser>
             variables["login"] = login;
         }
 
-        dynamic? resp = await DoGQLRequestAsync(query);
+        var response = await DoGQLRequestAsync(query);
 
-        return resp?.Data.StreamPlaybackAccessToken;
+        return response?.Data?.StreamPlaybackAccessToken;
     }
 
     public async Task<List<User>?> FetchStreamInformationAsync(string[] channels)
@@ -272,24 +311,29 @@ public class TwitchGqlRepository : BotRepository<TwitchUser>
             queries.Add(query);
         }
 
-        dynamic? resp = await DoGQLRequestAsync(queries);
+        var resp = await DoGQLRequestAsync(queries);
 
         List<User> users = new List<User>();
         foreach (var item in resp.EnumerateArray())
         {
-            if (item.GetProperty("data").GetProperty("user").ValueKind != JsonValueKind.Null)
+            if (item.ValueKind != JsonValueKind.Object ||
+                !item.TryGetProperty("data", out var dataElement) ||
+                dataElement.ValueKind != JsonValueKind.Object ||
+                !dataElement.TryGetProperty("user", out var userElement) ||
+                userElement.ValueKind != JsonValueKind.Object)
             {
-                var options = new JsonSerializerOptions
-                {
-                    PropertyNameCaseInsensitive = true
-                };
+                continue;
+            }
 
-                var user = JsonSerializer.Deserialize<User>(item.GetProperty("data").GetProperty("user").GetRawText(),
-                    options);
-                if (user != null)
-                {
-                    users.Add(user);
-                }
+            var options = new JsonSerializerOptions
+            {
+                PropertyNameCaseInsensitive = true
+            };
+
+            var user = JsonSerializer.Deserialize<User>(userElement.GetRawText(), options);
+            if (user != null)
+            {
+                users.Add(user);
             }
         }
 
@@ -305,9 +349,9 @@ public class TwitchGqlRepository : BotRepository<TwitchUser>
             variables["channel"] = channel;
         }
 
-        dynamic? resp = await DoGQLRequestAsync(query);
+        var response = await DoGQLRequestAsync(query);
 
-        return resp?.Data.User;
+        return response?.Data?.User;
     }
 
     /// <summary>
@@ -327,42 +371,62 @@ public class TwitchGqlRepository : BotRepository<TwitchUser>
             variables["channelLogin"] = channel.Login;
         }
 
-        dynamic? resp = await DoGQLRequestAsync(query);
+        var response = await DoGQLRequestAsync(query);
 
-        return resp?.Data.CurrentUser.DropCurrentSession;
+        return response?.Data?.CurrentUser?.DropCurrentSession;
     }
 
     public async Task<List<DropsCampaign>> FetchDropCampaignsProgressAsync(User channel)
     {
         var query = CreateQuery("DropChannelCampaignsProgress");
-        
+
         if (query.Variables is Dictionary<string, object?> variables)
         {
             variables["channelID"] = channel.Id;
         }
-        
-        dynamic? resp = await DoGQLRequestAsync(query);
 
-        List<DropsCampaign> channelDropCampaignsProgress = resp?.Data.ChannelDropCampaignsProgress;
+        var response = await DoGQLRequestAsync(query);
+
+        List<DropsCampaign>? channelDropCampaignsProgress = response?.Data?.ChannelDropCampaignsProgress;
 
         if (channelDropCampaignsProgress is null)
         {
             return new List<DropsCampaign>();
         }
 
-        channelDropCampaignsProgress.RemoveAll(x =>
-            x.RewardGroups.All(x => x.ProgressCriteria.RequirementType == "SUBS"));
-        
+        channelDropCampaignsProgress.RemoveAll(x => x is null || IsSubscriptionOnlyCampaign(x));
+
         foreach (var dropsCampaign in channelDropCampaignsProgress)
         {
+            if (dropsCampaign.RewardGroups is null)
+            {
+                continue;
+            }
+
             foreach (var dropsCampaignRewardGroup in dropsCampaign.RewardGroups)
             {
+                if (dropsCampaignRewardGroup?.Self is null)
+                {
+                    continue;
+                }
+
                 dropsCampaignRewardGroup.Self.CurrentMinutesWatched ??= 0;
                 dropsCampaignRewardGroup.Self.CurrentSubs ??= 0;
             }
         }
-        
+
         return channelDropCampaignsProgress;
+    }
+
+    private static bool IsSubscriptionOnlyCampaign(DropsCampaign campaign)
+    {
+        var rewardGroups = campaign.RewardGroups;
+        if (rewardGroups is null || rewardGroups.Count == 0)
+        {
+            return true;
+        }
+
+        return rewardGroups.All(group => group?.ProgressCriteria?.RequirementType == "SUBS");
     }
 
     // The channel must be live to get the drops
@@ -380,21 +444,27 @@ public class TwitchGqlRepository : BotRepository<TwitchUser>
             variables["channelID"] = channel;
         }
 
-        dynamic? resp = await DoGQLRequestAsync(query);
+        var response = await DoGQLRequestAsync(query);
 
-        if (resp != null && resp.Data.Channel.ViewerDropCampaigns != null)
+        var campaigns = response?.Data?.Channel?.ViewerDropCampaigns;
+        if (campaigns != null)
         {
-            List<DropCampaign> campaigns = resp.Data.Channel.ViewerDropCampaigns;
+            campaigns.RemoveAll(campaign => campaign is null);
 
-            campaigns.ForEach(campaign => campaign.TimeBasedDrops.RemoveAll(drop => drop.RequiredMinutesWatched == 0));
+            foreach (var campaign in campaigns)
+            {
+                campaign.TimeBasedDrops ??= new List<TimeBasedDrop>();
+                campaign.TimeBasedDrops.RemoveAll(drop => drop is null || drop.RequiredMinutesWatched == 0);
+            }
+
             campaigns.RemoveAll(campaign => campaign.TimeBasedDrops.Count == 0);
 
             return campaigns;
         }
 
-        return new List<DropCampaign?>();
+        return new List<DropCampaign>();
     }
-    
+
     public async Task<dynamic?> SimulateWatchAsync(string compressedData)
     {
         var query = new GraphQLRequest
@@ -422,14 +492,13 @@ public class TwitchGqlRepository : BotRepository<TwitchUser>
 
         return response;
     }
-    
+
     public async Task<dynamic?> SimulateWatchMobileAsync(string compressedData)
     {
-        var customHttpClient = new HttpClient();
-        
-        var content = new StringContent(compressedData, System.Text.Encoding.UTF8, "text/plain");
+        var ct = BotUser.CancellationTokenSource?.Token ?? CancellationToken.None;
+        using var content = new StringContent(compressedData, System.Text.Encoding.UTF8, "text/plain");
 
-        var response = await customHttpClient.PostAsync("https://trowel.twitch.tv/track", content);
+        using var response = await MobileHttpClient.PostAsync("https://trowel.twitch.tv/track", content, ct);
         response.EnsureSuccessStatusCode();
 
         return null;
@@ -447,19 +516,7 @@ public class TwitchGqlRepository : BotRepository<TwitchUser>
             }
         };
 
-        var customHttpClient = new HttpClient();
-        foreach (var header in twitchHttpServiceGql.HttpClient.DefaultRequestHeaders)
-        {
-            customHttpClient.DefaultRequestHeaders.TryAddWithoutValidation(header.Key, header.Value);
-        }
-
-        customHttpClient.DefaultRequestHeaders.Add("client-session-id", clientSessionId);
-        customHttpClient.DefaultRequestHeaders.Add("x-device-id", BotUser.UniqueId);
-
-        var redeemGraphQLClient =
-            new GraphQLHttpClient("https://gql.twitch.tv/gql", new SystemTextJsonSerializer(), customHttpClient);
-
-        dynamic? resp = await DoGQLRequestAsync(query, redeemGraphQLClient);
+        var resp = await DoGQLRequestAsync(query);
 
         return resp != null;
     }
@@ -473,9 +530,14 @@ public class TwitchGqlRepository : BotRepository<TwitchUser>
             variables["rewardID"] = rewardId;
         }
 
-        dynamic? resp = await DoGQLRequestAsync(query);
+        var resp = await DoGQLRequestAsync(query);
 
-        RewardCampaignCode rewardCampaignCode = resp.Data.CurrentUser.Inventory.RewardValue;
+        RewardCampaignCode? rewardCampaignCode = resp?.Data?.CurrentUser?.Inventory?.RewardValue;
+        if (rewardCampaignCode is null)
+        {
+            throw new TwitchGraphQlException("RewardCodeModal",
+                new[] { "Reward code was missing from the response." });
+        }
 
         return rewardCampaignCode;
     }
@@ -489,14 +551,28 @@ public class TwitchGqlRepository : BotRepository<TwitchUser>
             variables["channelLogin"] = BotUser.Login;
         }
 
-        dynamic? resp = await DoGQLRequestAsync(query);
+        var resp = await DoGQLRequestAsync(query);
 
-        List<Badge> badges = resp.Data.CurrentUser.AvailableBadges;
+        var badges = resp?.Data?.CurrentUser?.AvailableBadges;
+        if (badges is null || BadgeNames is null)
+        {
+            return false;
+        }
 
         foreach (var badge in badges)
         {
+            if (badge?.Title is null)
+            {
+                continue;
+            }
+
             foreach (var badgeName in BadgeNames)
             {
+                if (string.IsNullOrWhiteSpace(badgeName))
+                {
+                    continue;
+                }
+
                 var fuzzed = Fuzz.PartialRatio(badgeName.ToLower(), badge.Title.ToLower());
                 // _logger.LogDebug($"{badgeName} - {badge.Title} = {fuzzed}");
                 if (fuzzed >= 80)
@@ -520,16 +596,37 @@ public class TwitchGqlRepository : BotRepository<TwitchUser>
             variables["pageLimit"] = 350;
         }
 
-        dynamic? resp = await DoGQLRequestAsync(query);
+        var resp = await DoGQLRequestAsync(query);
 
-        Channel channel = resp.Data.Channel;
-
-        foreach (var edge in channel.Self.AvailableEmoteSetsPaginated.Edges)
+        var channel = resp?.Data?.Channel;
+        var edges = channel?.Self?.AvailableEmoteSetsPaginated?.Edges;
+        if (edges is null || emoteNames is null)
         {
-            foreach (var emote in edge.Node.emotes.Where(x => x.Type == EmoteType.LIMITED_TIME))
+            return false;
+        }
+
+        foreach (var edge in edges)
+        {
+            var emotes = edge?.Node?.emotes;
+            if (emotes is null)
             {
+                continue;
+            }
+
+            foreach (var emote in emotes.Where(x => x is { Type: EmoteType.LIMITED_TIME }))
+            {
+                if (emote?.Token is null)
+                {
+                    continue;
+                }
+
                 foreach (var emoteName in emoteNames)
                 {
+                    if (string.IsNullOrWhiteSpace(emoteName))
+                    {
+                        continue;
+                    }
+
                     var fuzzed = Fuzz.PartialRatio(emoteName.ToLower(), emote.Token.ToLower());
                     // _logger.LogDebug($"{emoteName} - {emote.Token} = {fuzzed}");
                     if (fuzzed >= 80)
@@ -543,67 +640,114 @@ public class TwitchGqlRepository : BotRepository<TwitchUser>
         return false;
     }
 
-    private async Task<dynamic?> DoGQLRequestAsync(GraphQLRequest query, GraphQLHttpClient? client = null,
-        string? name = null)
+    private async Task<GraphQLResponse<Data>?> DoGQLRequestAsync(GraphQLRequest query, string? name = null)
     {
-        var avoidPrint = new List<string> { "Inventory", "ViewerDropsDashboard", "DirectoryPage_Game" };
+        var ct = BotUser.CancellationTokenSource?.Token ?? CancellationToken.None;
+        name ??= query.OperationName ?? "unknown";
+        var maxAttempts = _retryPolicy.MaxAttempts;
+        Exception? lastTransient = null;
+        TimeSpan? lastRetryAfter = null;
 
-        client ??= graphQLClient;
-        name ??= query.OperationName;
-
-        for (int i = 0; i < requestLimit; i++)
+        for (var attempt = 1; attempt <= maxAttempts; attempt++)
         {
+            ct.ThrowIfCancellationRequested();
+
+            TimeSpan? retryAfter = null;
+            Exception? transientException = null;
+
             try
             {
-                var graphQLResponse = await client.SendQueryAsync<Data>(query);
+                var graphQLResponse = await graphQLClient.SendQueryAsync<Data>(query, ct);
 
-                if (graphQLResponse.Errors != null)
+                if (graphQLResponse.Errors is { Length: > 0 })
                 {
-                    _logger.LogDebug($"Failed to execute the query {name}");
-                    foreach (var error in graphQLResponse.Errors)
-                    {
-                        _logger.LogDebug(error.Message);
-                    }
-
-                    throw new System.Exception();
+                    var messages = graphQLResponse.Errors
+                        .Select(error => string.IsNullOrWhiteSpace(error?.Message)
+                            ? "Unknown GraphQL error"
+                            : error!.Message)
+                        .ToArray();
+                    var persistedQueryNotFound = GqlRetryPolicy.IsPersistedQueryNotFound(messages);
+                    _logger.LogError("Twitch GraphQL operation {Operation} failed: {Errors}",
+                        name, string.Join("; ", messages));
+                    throw new TwitchGraphQlException(name, messages, persistedQueryNotFound);
                 }
 
-
-                var options = new JsonSerializerOptions
+                if (LogLevel > 0)
                 {
-                    WriteIndented = false
-                };
-                var json = JsonSerializer.Serialize(graphQLResponse.Data, options);
-                if (config.LogLevel > 0)
-                {
-                    _logger.LogDebug(name, "REQ", ConsoleColor.Blue);
-                    _logger.LogDebug(json, "REQ", ConsoleColor.Blue);
+                    _logger.LogDebug(
+                        "Twitch GraphQL operation {Operation} succeeded (attempt {Attempt}/{MaxAttempts})",
+                        name, attempt, maxAttempts);
                 }
-
 
                 return graphQLResponse;
             }
-            catch (System.Exception e)
+            catch (TwitchGraphQlException)
             {
-                if (i == 4)
+                throw;
+            }
+            catch (GraphQLHttpRequestException ex)
+            {
+                var statusCode = ex.StatusCode;
+                var kind = GqlRetryPolicy.Classify(statusCode);
+
+                if (kind == GqlFailureKind.Auth)
                 {
-                    throw new System.Exception($"Failed to execute the query {name} (attempt {i + 1}/{requestLimit}).");
+                    _logger.LogWarning(
+                        "Twitch GraphQL operation {Operation} was rejected with HTTP {StatusCode}; authentication is required.",
+                        name, (int)statusCode);
+                    throw new TwitchAuthExpiredException(
+                        $"Twitch rejected the request for '{name}' (HTTP {(int)statusCode}). Re-authenticate and press Reload.");
                 }
 
-                _logger.LogError(e, $"Failed to execute the query {name} (attempt {i + 1}/{requestLimit}).");
+                if (kind == GqlFailureKind.Fatal)
+                {
+                    _logger.LogError("Twitch GraphQL operation {Operation} failed with HTTP {StatusCode}.",
+                        name, (int)statusCode);
+                    throw new TwitchGraphQlException(name, new[] { $"HTTP {(int)statusCode}" });
+                }
 
-                await Task.Delay(TimeSpan.FromSeconds(5));
+                retryAfter = GqlRetryPolicy.ParseRetryAfter(ex.ResponseHeaders?.RetryAfter, DateTimeOffset.UtcNow);
+                transientException = ex;
             }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                if (GqlRetryPolicy.Classify(ex) != GqlFailureKind.Transient)
+                {
+                    _logger.LogError(ex, "Twitch GraphQL operation {Operation} failed.", name);
+                    throw;
+                }
+
+                transientException = ex;
+            }
+
+            lastTransient = transientException;
+            lastRetryAfter = retryAfter;
+
+            if (attempt >= maxAttempts)
+            {
+                break;
+            }
+
+            var delay = _retryPolicy.GetDelay(attempt, retryAfter);
+            _logger.LogWarning(
+                "Twitch GraphQL operation {Operation} failed transiently (attempt {Attempt}/{MaxAttempts}); retrying in {DelaySeconds:F1}s.",
+                name, attempt, maxAttempts, delay.TotalSeconds);
+            await Task.Delay(delay, ct);
         }
 
-        return null;
+        throw new TwitchTransientException(
+            $"Twitch GraphQL operation '{name}' failed after {maxAttempts} attempts.", lastRetryAfter, lastTransient);
     }
 
-    private async Task<dynamic?> DoGQLRequestAsync(List<GraphQLRequest> queries, GraphQLHttpClient? client = null,
-        string? name = null)
+    private async Task<JsonElement> DoGQLRequestAsync(List<GraphQLRequest> queries, string? name = null)
     {
-        client ??= graphQLClient;
-        name ??= queries[0].OperationName;
+        var ct = BotUser.CancellationTokenSource?.Token ?? CancellationToken.None;
+        name ??= queries.FirstOrDefault()?.OperationName ?? "unknown";
+        var maxAttempts = _retryPolicy.MaxAttempts;
 
         var body = from q in queries
             select new
@@ -614,46 +758,165 @@ public class TwitchGqlRepository : BotRepository<TwitchUser>
             };
 
         var jsonContent = JsonSerializer.Serialize(body);
+        Exception? lastTransient = null;
+        TimeSpan? lastRetryAfter = null;
 
-        var httpRequest = new HttpRequestMessage(HttpMethod.Post, "https://gql.twitch.tv/gql")
+        for (var attempt = 1; attempt <= maxAttempts; attempt++)
         {
-            Content = new StringContent(jsonContent, System.Text.Encoding.UTF8, "application/json")
-        };
+            ct.ThrowIfCancellationRequested();
 
-        for (int i = 0; i < requestLimit; i++)
-        {
+            TimeSpan? retryAfter = null;
+            Exception? transientException = null;
+
             try
             {
-                var httpResponse = await client.HttpClient.SendAsync(httpRequest);
-                httpResponse.EnsureSuccessStatusCode();
-
-                var responseContent = await httpResponse.Content.ReadAsStringAsync();
-                var responseArray = JsonSerializer.Deserialize<JsonElement>(responseContent);
-
-                if (config.LogLevel > 0)
+                using var httpRequest = new HttpRequestMessage(HttpMethod.Post, "https://gql.twitch.tv/gql")
                 {
-                    _logger.LogDebug(name, "REQ", ConsoleColor.Blue);
-                    _logger.LogDebug(responseContent, "REQ", ConsoleColor.Blue);
-                }
+                    Content = new StringContent(jsonContent, System.Text.Encoding.UTF8, "application/json")
+                };
 
-                return responseArray;
+                using var httpResponse = await graphQLClient.HttpClient.SendAsync(httpRequest, ct);
+
+                if (!httpResponse.IsSuccessStatusCode)
+                {
+                    var statusCode = httpResponse.StatusCode;
+                    var kind = GqlRetryPolicy.Classify(statusCode);
+
+                    if (kind == GqlFailureKind.Auth)
+                    {
+                        _logger.LogWarning(
+                            "Twitch GraphQL batch operation {Operation} was rejected with HTTP {StatusCode}; authentication is required.",
+                            name, (int)statusCode);
+                        throw new TwitchAuthExpiredException(
+                            $"Twitch rejected the request for '{name}' (HTTP {(int)statusCode}). Re-authenticate and press Reload.");
+                    }
+
+                    if (kind == GqlFailureKind.Fatal)
+                    {
+                        _logger.LogError("Twitch GraphQL batch operation {Operation} failed with HTTP {StatusCode}.",
+                            name, (int)statusCode);
+                        throw new TwitchGraphQlException(name, new[] { $"HTTP {(int)statusCode}" });
+                    }
+
+                    retryAfter = GqlRetryPolicy.ParseRetryAfter(httpResponse.Headers.RetryAfter, DateTimeOffset.UtcNow);
+                    transientException = new HttpRequestException(
+                        $"Twitch GraphQL batch operation '{name}' failed with HTTP {(int)statusCode}.",
+                        null, statusCode);
+                }
+                else
+                {
+                    var responseContent = await httpResponse.Content.ReadAsStringAsync(ct);
+                    using var document = JsonDocument.Parse(responseContent);
+                    var responseElement = document.RootElement.Clone();
+                    ThrowIfBatchGraphQlErrors(responseElement, name);
+
+                    if (LogLevel > 0)
+                    {
+                        _logger.LogDebug(
+                            "Twitch GraphQL batch operation {Operation} succeeded (attempt {Attempt}/{MaxAttempts})",
+                            name, attempt, maxAttempts);
+                    }
+
+                    return responseElement;
+                }
             }
-            catch (System.Exception e)
+            catch (TwitchAuthExpiredException)
             {
-                if (i == 4)
+                throw;
+            }
+            catch (TwitchGraphQlException)
+            {
+                throw;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                if (GqlRetryPolicy.Classify(ex) != GqlFailureKind.Transient)
                 {
-                    throw new System.Exception($"Failed to execute the query {name} (attempt {i + 1}/{requestLimit}).");
+                    _logger.LogError(ex, "Twitch GraphQL batch operation {Operation} failed.", name);
+                    throw;
                 }
 
-                _logger.LogError($"Failed to execute the query {name} (attempt {i + 1}/{requestLimit}).");
-                // SystemLoggerService.Logger.LogError(
-                //     $"[{BotUser.Login}] Failed to execute the query {name} (attempt {i + 1}/{requestLimit}).");
+                retryAfter = null;
+                transientException = ex;
+            }
 
-                await Task.Delay(TimeSpan.FromSeconds(5));
+            lastTransient = transientException;
+            lastRetryAfter = retryAfter;
+
+            if (attempt >= maxAttempts)
+            {
+                break;
+            }
+
+            var delay = _retryPolicy.GetDelay(attempt, retryAfter);
+            _logger.LogWarning(
+                "Twitch GraphQL batch operation {Operation} failed transiently (attempt {Attempt}/{MaxAttempts}); retrying in {DelaySeconds:F1}s.",
+                name, attempt, maxAttempts, delay.TotalSeconds);
+            await Task.Delay(delay, ct);
+        }
+
+        throw new TwitchTransientException(
+            $"Twitch GraphQL batch operation '{name}' failed after {maxAttempts} attempts.", lastRetryAfter,
+            lastTransient);
+    }
+
+    private void ThrowIfBatchGraphQlErrors(JsonElement responseElement, string operationName)
+    {
+        var errors = new List<string>();
+
+        void CollectErrors(JsonElement container)
+        {
+            if (container.ValueKind != JsonValueKind.Object ||
+                !container.TryGetProperty("errors", out var errorsElement) ||
+                errorsElement.ValueKind != JsonValueKind.Array)
+            {
+                return;
+            }
+
+            foreach (var error in errorsElement.EnumerateArray())
+            {
+                if (error.ValueKind == JsonValueKind.Object &&
+                    error.TryGetProperty("message", out var messageElement) &&
+                    messageElement.ValueKind == JsonValueKind.String)
+                {
+                    errors.Add(messageElement.GetString() ?? "Unknown GraphQL error");
+                }
+                else if (error.ValueKind == JsonValueKind.String)
+                {
+                    errors.Add(error.GetString() ?? "Unknown GraphQL error");
+                }
+                else
+                {
+                    errors.Add("Unknown GraphQL error");
+                }
             }
         }
 
-        return null;
+        if (responseElement.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in responseElement.EnumerateArray())
+            {
+                CollectErrors(item);
+            }
+        }
+        else
+        {
+            CollectErrors(responseElement);
+        }
+
+        if (errors.Count == 0)
+        {
+            return;
+        }
+
+        var persistedQueryNotFound = GqlRetryPolicy.IsPersistedQueryNotFound(errors);
+        _logger.LogError("Twitch GraphQL batch operation {Operation} failed: {Errors}",
+            operationName, string.Join("; ", errors));
+        throw new TwitchGraphQlException(operationName, errors, persistedQueryNotFound);
     }
 
     private string GenerateClientSessionId(string chars, int length)
