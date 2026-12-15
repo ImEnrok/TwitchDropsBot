@@ -26,11 +26,14 @@ namespace TwitchDropsBot.WinForms
         private UserFactory _userFactory;
         private SettingsManager _settingsManager;
         private readonly List<TwitchUser> _twitchUsers = new();
+        private readonly Dictionary<TabPage, TwitchUserTab> _twitchUserTabs = new();
         private bool _initializing;
         public MainForm(IOptionsMonitor<BotSettings> botSettings, ILogger<MainForm> logger, UserFactory userFactory, SettingsManager settingsManager)
         {
             InitializeComponent();
             this.FormClosing += MainForm_FormClosing;
+            this.FormClosed += MainForm_FormClosed;
+            tabControl1.ControlRemoved += TabControl1_ControlRemoved;
             var uiVersion = TwitchDropsBot.Core.VersionHelper.GetUIVersion(Assembly.GetExecutingAssembly());
             var coreVersion = TwitchDropsBot.Core.VersionHelper.GetCoreVersion();
             this.Text = $"TwitchDropsBot - UI: {uiVersion} | Core: {coreVersion}";
@@ -162,8 +165,85 @@ namespace TwitchDropsBot.WinForms
         private TabPage CreateTabPage(TwitchUser twitchUser)
         {
             var userTab = new TwitchUserTab(twitchUser);
+            var tabPage = userTab.TabPage;
+            _twitchUserTabs[tabPage] = userTab;
+            tabPage.Disposed += TabPage_Disposed;
 
-            return userTab.TabPage;
+            return tabPage;
+        }
+
+        private void TabPage_Disposed(object? sender, EventArgs e)
+        {
+            if (sender is TabPage tabPage)
+            {
+                DisposeTwitchUserTabForPage(tabPage);
+            }
+        }
+
+        private void TabControl1_ControlRemoved(object? sender, ControlEventArgs e)
+        {
+            if (e.Control is TabPage tabPage)
+            {
+                DisposeTwitchUserTabForPage(tabPage);
+            }
+        }
+
+        private void DisposeTwitchUserTabForPage(TabPage tabPage)
+        {
+            if (!_twitchUserTabs.Remove(tabPage, out var userTab))
+            {
+                return;
+            }
+
+            try
+            {
+                tabPage.Disposed -= TabPage_Disposed;
+            }
+            catch
+            {
+            }
+
+            try
+            {
+                userTab.Dispose();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error disposing user tab");
+            }
+        }
+
+        private void MainForm_FormClosed(object? sender, FormClosedEventArgs e)
+        {
+            try
+            {
+                tabControl1.ControlRemoved -= TabControl1_ControlRemoved;
+            }
+            catch
+            {
+            }
+
+            var entries = _twitchUserTabs.ToList();
+            _twitchUserTabs.Clear();
+            foreach (var entry in entries)
+            {
+                try
+                {
+                    entry.Key.Disposed -= TabPage_Disposed;
+                }
+                catch
+                {
+                }
+
+                try
+                {
+                    entry.Value.Dispose();
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "Error disposing user tab");
+                }
+            }
         }
 
         private void MainForm_FormClosing(object? sender, FormClosingEventArgs e)

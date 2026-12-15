@@ -42,6 +42,7 @@ namespace TwitchDropsBot.WinForms
         private readonly ConcurrentDictionary<string, Task<bool>> imageLoadTasks = new(StringComparer.Ordinal);
         private readonly ConcurrentDictionary<string, byte> loggedImageFailures = new(StringComparer.Ordinal);
         private readonly SemaphoreSlim imageLoadSemaphore = new(ImageDownloadConcurrency, ImageDownloadConcurrency);
+        private readonly CancellationTokenSource _lifetimeCts = new();
         private readonly Dictionary<string, long> _imageLastAccess = new(StringComparer.Ordinal);
         private readonly HashSet<string> referencedImageKeys = new(StringComparer.Ordinal);
         private long imageAccessCounter;
@@ -220,6 +221,7 @@ namespace TwitchDropsBot.WinForms
 
             try
             {
+                RemoveFromComponents(inventoryRefreshTimer);
                 inventoryRefreshTimer?.Stop();
                 inventoryRefreshTimer?.Dispose();
             }
@@ -229,6 +231,7 @@ namespace TwitchDropsBot.WinForms
 
             try
             {
+                RemoveFromComponents(logFlushTimer);
                 logFlushTimer?.Stop();
                 logFlushTimer?.Dispose();
             }
@@ -238,6 +241,7 @@ namespace TwitchDropsBot.WinForms
 
             try
             {
+                RemoveFromComponents(searchDebounceTimer);
                 searchDebounceTimer?.Stop();
                 searchDebounceTimer?.Dispose();
             }
@@ -250,6 +254,162 @@ namespace TwitchDropsBot.WinForms
                 var cts = Interlocked.Exchange(ref _imageLoadCts, null);
                 cts?.Cancel();
                 cts?.Dispose();
+            }
+            catch
+            {
+            }
+
+            try
+            {
+                _lifetimeCts.Cancel();
+            }
+            catch
+            {
+            }
+
+            DisposeInventoryImageList();
+
+            try
+            {
+                imageLoadSemaphore.Dispose();
+            }
+            catch
+            {
+            }
+
+            try
+            {
+                while (pendingLogLines.TryDequeue(out _))
+                {
+                }
+            }
+            catch
+            {
+            }
+
+            try
+            {
+                imageLoadTasks.Clear();
+                loggedImageFailures.Clear();
+            }
+            catch
+            {
+            }
+
+            try
+            {
+                lock (campaignNamesLock)
+                {
+                    _campaignNames.Clear();
+                }
+            }
+            catch
+            {
+            }
+
+            _nodesByImageUrl.Clear();
+            _lastTreeState = null;
+            _lastRenderedInventory = null;
+            _allInventoryItems = Array.Empty<InventoryViewItem>();
+            _displayedItems = Array.Empty<InventoryViewItem>();
+
+            try
+            {
+                _lifetimeCts.Dispose();
+            }
+            catch
+            {
+            }
+        }
+
+        private void DisposeInventoryImageList()
+        {
+            var tree = inventoryTreeView;
+            if (tree != null && !tree.IsDisposed && !tree.Disposing && tree.IsHandleCreated && tree.InvokeRequired)
+            {
+                try
+                {
+                    tree.BeginInvoke(new Action(() => DisposeInventoryImageListCore(tree)));
+                    return;
+                }
+                catch
+                {
+                }
+            }
+
+            DisposeInventoryImageListCore(tree);
+        }
+
+        private void DisposeInventoryImageListCore(TreeView? tree)
+        {
+            if (tree != null)
+            {
+                try
+                {
+                    if (!tree.IsDisposed && !tree.Disposing)
+                    {
+                        tree.ImageList = null;
+                    }
+                }
+                catch
+                {
+                }
+            }
+
+            ImageList? imageList;
+            lock (imageListLock)
+            {
+                imageList = inventoryTreeImageList;
+                inventoryTreeImageList = null;
+                _imageLastAccess.Clear();
+                referencedImageKeys.Clear();
+            }
+
+            if (imageList != null)
+            {
+                RemoveFromComponents(imageList);
+
+                try
+                {
+                    foreach (Image image in imageList.Images)
+                    {
+                        image?.Dispose();
+                    }
+
+                    imageList.Images.Clear();
+                }
+                catch
+                {
+                }
+
+                try
+                {
+                    imageList.Dispose();
+                }
+                catch
+                {
+                }
+            }
+
+            inventoryTreeView = null;
+        }
+
+        private void RemoveFromComponents(IComponent? component)
+        {
+            if (component == null)
+            {
+                return;
+            }
+
+            var container = components;
+            if (container == null)
+            {
+                return;
+            }
+
+            try
+            {
+                container.Remove(component);
             }
             catch
             {
@@ -1126,6 +1286,70 @@ namespace TwitchDropsBot.WinForms
                 _inventoryDirty = false;
                 RenderInventoryFromCache(updateStatusTimestamp: true);
             }
+
+            KickCampaignNamesRefreshIfNeeded();
+        }
+
+        private bool IsCampaignNamesCacheStale()
+        {
+            lock (campaignNamesLock)
+            {
+                return _campaignNamesUpdatedUtc == DateTime.MinValue ||
+                    DateTime.UtcNow - _campaignNamesUpdatedUtc >= CampaignNamesMaxAge;
+            }
+        }
+
+        private void KickCampaignNamesRefreshIfNeeded()
+        {
+            if (!_initialized || IsDisposedOrDisposing() || !IsInventoryTabVisible())
+            {
+                return;
+            }
+
+            if (!IsCampaignNamesCacheStale())
+            {
+                return;
+            }
+
+            _ = RefreshCampaignNamesForVisibleTabAsync();
+        }
+
+        private async Task RefreshCampaignNamesForVisibleTabAsync()
+        {
+            try
+            {
+                var updated = await RefreshCampaignNamesIfStaleAsync().ConfigureAwait(false);
+                if (!updated || IsDisposedOrDisposing())
+                {
+                    return;
+                }
+
+                await RunOnUiThreadBoolAsync(() =>
+                {
+                    if (IsDisposedOrDisposing())
+                    {
+                        return false;
+                    }
+
+                    if (!IsInventoryTabVisible())
+                    {
+                        _inventoryDirty = true;
+                        return false;
+                    }
+
+                    if (!_hasRenderedInventory && twitchUser.Inventory == null)
+                    {
+                        return false;
+                    }
+
+                    RenderInventoryFromCache(updateStatusTimestamp: false);
+                    return true;
+                }).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                TryAppendLog($"Campaign name lookup failed: {ex.Message}");
+            }
         }
 
         private bool IsInventoryTabVisible()
@@ -1351,14 +1575,9 @@ namespace TwitchDropsBot.WinForms
 
         private async Task<bool> RefreshCampaignNamesIfStaleAsync()
         {
-            var now = DateTime.UtcNow;
-            lock (campaignNamesLock)
+            if (!IsCampaignNamesCacheStale())
             {
-                if (_campaignNamesUpdatedUtc != DateTime.MinValue &&
-                    now - _campaignNamesUpdatedUtc < CampaignNamesMaxAge)
-                {
-                    return false;
-                }
+                return false;
             }
 
             if (Interlocked.Exchange(ref _campaignNamesRefreshInProgress, 1) == 1)
@@ -2224,9 +2443,31 @@ namespace TwitchDropsBot.WinForms
                 return true;
             }
 
-            await imageLoadSemaphore.WaitAsync().ConfigureAwait(false);
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                return false;
+            }
+
             try
             {
+                await imageLoadSemaphore.WaitAsync(_lifetimeCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return false;
+            }
+            catch (ObjectDisposedException)
+            {
+                return false;
+            }
+
+            try
+            {
+                if (Volatile.Read(ref _disposed) != 0)
+                {
+                    return false;
+                }
+
                 if (IsImageCached(url))
                 {
                     return true;
@@ -2283,12 +2524,25 @@ namespace TwitchDropsBot.WinForms
             }
             catch (Exception ex)
             {
-                LogImageFailureOnce(url, ex.Message);
+                if (Volatile.Read(ref _disposed) == 0)
+                {
+                    LogImageFailureOnce(url, ex.Message);
+                }
+
                 return false;
             }
             finally
             {
-                imageLoadSemaphore.Release();
+                try
+                {
+                    imageLoadSemaphore.Release();
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+                catch (SemaphoreFullException)
+                {
+                }
             }
         }
 
@@ -2414,6 +2668,11 @@ namespace TwitchDropsBot.WinForms
 
         private void LogImageFailureOnce(string url, string reason)
         {
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                return;
+            }
+
             if (loggedImageFailures.TryAdd(url, 0))
             {
                 TryAppendLog($"Inventory image failed ({url}): {reason}");
