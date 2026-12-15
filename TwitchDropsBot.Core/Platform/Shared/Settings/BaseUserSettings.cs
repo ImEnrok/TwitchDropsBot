@@ -7,4 +7,6 @@ public class BaseUserSettings
     public bool Enabled { get; set; }
     public List<string> FavouriteGames { get; set; } = new List<string>();
     public List<string> AvoidGames { get; set; } = new List<string>();
+    public List<string> PreferredChannels { get; set; } = new List<string>();
+    public string? ManualChannel { get; set; } = "";
 }

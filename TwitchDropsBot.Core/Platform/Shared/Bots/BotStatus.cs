@@ -5,6 +5,8 @@ public enum BotStatus
     Idle,
     Seeking,
     Watching,
-    Error
+    Error,
+    Paused,
+    AuthRequired
 }
 

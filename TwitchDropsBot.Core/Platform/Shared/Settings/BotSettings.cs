@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using TwitchDropsBot.Core.Platform.Kick.Settings;
 using TwitchDropsBot.Core.Platform.Twitch.Settings;
 
@@ -17,4 +18,21 @@ public class BotSettings
     public bool WatchBrowserHeadless { get; set; } = true;
     public bool MinimizeInTray { get; set; } = false;
     public bool CondensedNotifications { get; set; } = false;
+    public string Theme { get; set; } = "System";
+    public string Language { get; set; } = "en";
+    public bool ScheduleEnabled { get; set; } = false;
+    public string ScheduleStart { get; set; } = "00:00";
+    public string ScheduleEnd { get; set; } = "23:59";
+    public bool NotifyOnClaim { get; set; } = true;
+    public bool NotifyOnNewCampaign { get; set; } = true;
+    public bool NotifyOnError { get; set; } = true;
+    public bool NotifyOnAuth { get; set; } = true;
+    public string? TelegramBotToken { get; set; } = "";
+    public string? TelegramChatId { get; set; } = "";
+    public string? GenericWebhookUrl { get; set; } = "";
+    public bool CloseToTray { get; set; } = false;
+    public bool CheckForUpdatesOnStartup { get; set; } = false;
+
+    [JsonObjectCreationHandling(JsonObjectCreationHandling.Populate)]
+    public Dictionary<string, string> GameAliases { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 }
