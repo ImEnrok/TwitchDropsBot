@@ -693,4 +693,171 @@ public class NotificationServiceTests : IDisposable
         Assert.Empty(handler.Requests);
         Assert.Empty(raised);
     }
+
+    [Fact]
+    public async Task SendClaimNotification_Condensed_NonLastDropSuppressesExternalAndEvent_LastDropNotifies()
+    {
+        var settings = WebhookSettings(s =>
+        {
+            s.CondensedNotifications = true;
+            s.WebhookURL = string.Empty;
+            s.TelegramBotToken = "secret-token-xyz";
+            s.TelegramChatId = "4242";
+        });
+        var handler = new RecordingHandler();
+        var service = CreateService(settings, handler);
+        var raised = RecordNotifications(service);
+        var user = new TestBotUser("tester");
+
+        await service.SendClaimNotification(user, "Game", "Campaign", "Item A", "img",
+            "twitch-tester-c1", "CODE-A", isLastDrop: false);
+
+        Assert.Empty(handler.Requests);
+        Assert.Empty(raised);
+
+        await service.SendClaimNotification(user, "Game", "Campaign", "Item B", "img",
+            "twitch-tester-c1", "CODE-B", isLastDrop: true);
+
+        Assert.Equal(2, handler.Requests.Count);
+        Assert.Contains(handler.Requests, request => request.Url == "https://hook.test/notify");
+        Assert.Contains(handler.Requests, request => request.Url.StartsWith("https://api.telegram.org/", StringComparison.Ordinal));
+        var notification = Assert.Single(raised);
+        Assert.Contains("Item B", notification.Title);
+    }
+
+    [Fact]
+    public async Task SendNewCampaignNotification_NoChannelsConfigured_DoesNotRecordKey_AndSendsOnceConfigured()
+    {
+        var settings = new BotSettings
+        {
+            WebhookURL = string.Empty,
+            TelegramBotToken = string.Empty,
+            TelegramChatId = string.Empty,
+            GenericWebhookUrl = string.Empty
+        };
+        var monitor = new TestOptionsMonitor(settings);
+        var store = new NotificationDedupeStore(_storePath);
+        var handler = new RecordingHandler();
+        var service = new NotificationService(
+            monitor,
+            store,
+            NullLogger<NotificationService>.Instance,
+            new HttpClient(handler));
+        var raised = RecordNotifications(service);
+        var user = new TestBotUser("tester");
+
+        await service.SendNewCampaignNotification(user, "Campaign One", "Game One", "c1");
+
+        Assert.Empty(handler.Requests);
+        Assert.Empty(raised);
+        Assert.False(store.HasKey(NotificationService.BuildNewCampaignDedupeKey("tester", "c1")));
+
+        monitor.CurrentValue = WebhookSettings();
+        await service.SendNewCampaignNotification(user, "Campaign One", "Game One", "c1");
+
+        Assert.Single(handler.Requests);
+        Assert.Single(raised);
+
+        await service.SendNewCampaignNotification(user, "Campaign One", "Game One", "c1");
+        Assert.Single(handler.Requests);
+        Assert.Single(raised);
+    }
+
+    [Fact]
+    public async Task EnsureExistingCampaignsSeeded_FirstRunSeedsKnownSilently_ThenUnknownCampaignsNotify()
+    {
+        var handler = new RecordingHandler();
+        var store = new NotificationDedupeStore(_storePath);
+        var service = new NotificationService(
+            new TestOptionsMonitor(WebhookSettings()),
+            store,
+            NullLogger<NotificationService>.Instance,
+            new HttpClient(handler));
+        var raised = RecordNotifications(service);
+        var user = new TestBotUser("Tester");
+
+        service.EnsureExistingCampaignsSeeded(user, new[] { "c1", "c2" });
+
+        Assert.Empty(handler.Requests);
+        Assert.Empty(raised);
+        Assert.True(store.HasKey(NotificationService.BuildNewCampaignDedupeKey("Tester", "c1")));
+        Assert.True(store.HasKey(NotificationService.BuildNewCampaignDedupeKey("Tester", "c2")));
+
+        await service.SendNewCampaignNotification(user, "Campaign One", "Game One", "c1");
+        await service.SendNewCampaignNotification(user, "Campaign Two", "Game Two", "c2");
+        Assert.Empty(handler.Requests);
+        Assert.Empty(raised);
+
+        await service.SendNewCampaignNotification(user, "Campaign Three", "Game Three", "c3");
+        Assert.Single(handler.Requests);
+        Assert.Single(raised);
+
+        // Subsequent runs only seed the marker; they must not mark newly seen campaigns as known.
+        service.EnsureExistingCampaignsSeeded(user, new[] { "c1", "c2", "c3", "c4" });
+        await service.SendNewCampaignNotification(user, "Campaign Four", "Game Four", "c4");
+        Assert.Equal(2, handler.Requests.Count);
+        Assert.Equal(2, raised.Count);
+    }
+
+    [Fact]
+    public async Task EnsureExistingCampaignsSeeded_SeedsKnownOnFirstRunWithoutChannels_ThenEnabledChannelGetsOnlyNewCampaigns()
+    {
+        var monitor = new TestOptionsMonitor(new BotSettings
+        {
+            WebhookURL = string.Empty,
+            TelegramBotToken = string.Empty,
+            TelegramChatId = string.Empty,
+            GenericWebhookUrl = string.Empty
+        });
+        var store = new NotificationDedupeStore(_storePath);
+        var handler = new RecordingHandler();
+        var service = new NotificationService(
+            monitor,
+            store,
+            NullLogger<NotificationService>.Instance,
+            new HttpClient(handler));
+        var raised = RecordNotifications(service);
+        var user = new TestBotUser("tester");
+
+        service.EnsureExistingCampaignsSeeded(user, new[] { "c1" });
+        await service.SendNewCampaignNotification(user, "Campaign One", "Game One", "c1");
+        Assert.Empty(handler.Requests);
+        Assert.Empty(raised);
+
+        monitor.CurrentValue = WebhookSettings();
+        await service.SendNewCampaignNotification(user, "Campaign One", "Game One", "c1");
+        Assert.Empty(handler.Requests);
+
+        await service.SendNewCampaignNotification(user, "Campaign Two", "Game Two", "c2");
+        Assert.Single(handler.Requests);
+        Assert.Single(raised);
+    }
+
+    [Fact]
+    public async Task EnsureExistingCampaignsSeeded_PersistsAcrossRestart()
+    {
+        var handler = new RecordingHandler();
+        var user = new TestBotUser("tester");
+        var firstStore = new NotificationDedupeStore(_storePath);
+        var first = new NotificationService(
+            new TestOptionsMonitor(WebhookSettings()),
+            firstStore,
+            NullLogger<NotificationService>.Instance,
+            new HttpClient(handler));
+        first.EnsureExistingCampaignsSeeded(user, new[] { "c1" });
+
+        var secondStore = new NotificationDedupeStore(_storePath);
+        var second = new NotificationService(
+            new TestOptionsMonitor(WebhookSettings()),
+            secondStore,
+            NullLogger<NotificationService>.Instance,
+            new HttpClient(handler));
+        var raised = RecordNotifications(second);
+
+        second.EnsureExistingCampaignsSeeded(user, new[] { "c1", "c2" });
+        await second.SendNewCampaignNotification(user, "Campaign Two", "Game Two", "c2");
+
+        Assert.Single(handler.Requests);
+        Assert.Single(raised);
+    }
 }

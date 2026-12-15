@@ -208,4 +208,38 @@ public class NotificationDedupeTests : IDisposable
     {
         Assert.EndsWith("notification-state.json", NotificationDedupeStore.GetDefaultPath(), StringComparison.OrdinalIgnoreCase);
     }
+
+    [Fact]
+    public void HasKey_AndMarkSeen_RecordWithoutSuppressingSends()
+    {
+        var now = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+        var store = new NotificationDedupeStore(_filePath, () => now);
+
+        Assert.False(store.HasKey("key"));
+
+        store.MarkSeen("key");
+
+        Assert.True(store.HasKey("key"));
+        Assert.True(File.Exists(_filePath));
+
+        var reloaded = new NotificationDedupeStore(_filePath, () => now);
+        Assert.True(reloaded.HasKey("key"));
+
+        // Seeded keys block ShouldSend while inside the TTL, matching the recorded timestamp.
+        Assert.False(reloaded.ShouldSend("key", TimeSpan.FromDays(30)));
+        now = now.AddDays(30);
+        Assert.True(reloaded.ShouldSend("key", TimeSpan.FromDays(30)));
+    }
+
+    [Fact]
+    public void MarkSeen_BlankKey_IsIgnored()
+    {
+        var store = new NotificationDedupeStore(_filePath);
+
+        store.MarkSeen(" ");
+        store.MarkSeen(string.Empty);
+
+        Assert.False(store.HasKey(" "));
+        Assert.False(File.Exists(_filePath));
+    }
 }

@@ -107,6 +107,61 @@ public class NotificationService
         };
     }
 
+    public static bool HasConfiguredChannels(BotSettings? settings)
+    {
+        settings ??= new BotSettings();
+        if (IsValidHttpUrl(settings.WebhookURL))
+        {
+            return true;
+        }
+
+        if (!string.IsNullOrWhiteSpace(settings.TelegramBotToken) &&
+            !string.IsNullOrWhiteSpace(settings.TelegramChatId))
+        {
+            return true;
+        }
+
+        return IsValidHttpUrl(settings.GenericWebhookUrl);
+    }
+
+    /// <summary>
+    /// First-run seeding for new campaign notifications: when a login has never been seeded,
+    /// records its currently known campaign IDs as seen without sending anything. Later runs only
+    /// refresh the seed marker, so newly appearing campaigns stay eligible for notification.
+    /// </summary>
+    public void EnsureExistingCampaignsSeeded(BotUser user, IEnumerable<string>? campaignIds)
+    {
+        if (user is null)
+        {
+            return;
+        }
+
+        var login = NormalizeLogin(user.Login);
+        if (string.IsNullOrEmpty(login))
+        {
+            return;
+        }
+
+        var markerKey = $"newcampaign-seed:{login}";
+        var alreadySeeded = _dedupeStore.HasKey(markerKey);
+        if (!alreadySeeded)
+        {
+            foreach (var campaignId in campaignIds ?? Enumerable.Empty<string>())
+            {
+                var normalizedId = NormalizePart(campaignId);
+                if (string.IsNullOrEmpty(normalizedId))
+                {
+                    continue;
+                }
+
+                _dedupeStore.MarkSeen(BuildNewCampaignDedupeKey(login, normalizedId));
+            }
+        }
+
+        // Refresh the marker timestamp each cycle so entry pruning never drops it.
+        _dedupeStore.MarkSeen(markerKey);
+    }
+
     public static string BuildTelegramPayload(string chatId, string text)
     {
         var payload = new Dictionary<string, object?>
@@ -424,6 +479,13 @@ public class NotificationService
             _discordGate.Release();
         }
 
+        // Condensed mode only reports the final drop of a campaign; intermediate claims stay
+        // Discord-progress-only and do not fan out to external channels or local tray events.
+        if (condensedNotifications && !isLastDrop)
+        {
+            return;
+        }
+
         var title = $"{user.Login} claimed {itemName}";
         var message = code != null
             ? $"{itemName} claimed for {campaignName} ({gameName}). Code: {code}"
@@ -441,6 +503,13 @@ public class NotificationService
     {
         var settings = _botSettings.CurrentValue;
         if (!ShouldSendEvent(settings, NotificationEventType.NewCampaign))
+        {
+            return;
+        }
+
+        // Do not record the campaign as sent when there is nowhere to deliver it; once a channel
+        // is configured later the campaign can still be announced.
+        if (!HasConfiguredChannels(settings))
         {
             return;
         }

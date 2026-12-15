@@ -95,21 +95,38 @@ public class TwitchBot : BaseBot<TwitchUser>
         BotUser.AvailableCampaignsUpdatedAt = DateTime.UtcNow;
     }
 
-    private Task NotifyNewCampaignAsync(AbstractCampaign campaign)
+    private void QueueNewCampaignNotification(AbstractCampaign? campaign)
     {
         if (campaign is null)
         {
-            return Task.CompletedTask;
+            return;
         }
 
+        var campaignName = campaign.Name ?? "Unknown Campaign";
         var gameName = campaign.Game?.DisplayName ?? campaign.Game?.Name ?? "Unknown Game";
+        var campaignId = campaign.Id;
         var detailsUrl = (campaign as DropCampaign)?.DetailsURL;
-        return NotificationService.SendNewCampaignNotification(
-            BotUser,
-            campaign.Name ?? "Unknown Campaign",
-            gameName,
-            campaign.Id,
-            detailsUrl);
+        var login = BotUser.Login;
+
+        // Fire-and-forget: notification delivery (up to 15s per channel) must never delay watch start.
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await NotificationService.SendNewCampaignNotification(
+                    BotUser,
+                    campaignName,
+                    gameName,
+                    campaignId,
+                    detailsUrl).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                Logger.LogWarning(
+                    "Failed to send new campaign notification for {Login} ({ErrorType}).",
+                    login, ex.GetType().Name);
+            }
+        });
     }
 
     protected override async Task OnPausedTickAsync()
@@ -140,6 +157,9 @@ public class TwitchBot : BaseBot<TwitchUser>
             throw new TwitchAuthExpiredException(
                 "Twitch token is invalid or expired. Re-authenticate and press Reload.");
         }
+
+        // New cycle starts: clear notes from the previous cycle now that selection is beginning.
+        BotUser.BeginCycle();
 
         // Refresh data from the current settings so edits apply without restart.
         _gamesToCheck = GetUserFavoriteGames()
@@ -200,6 +220,15 @@ public class TwitchBot : BaseBot<TwitchUser>
             Logger.LogInformation("Removing {count} campaign(s) with no game information...", nullGameCampaigns);
         }
 
+        // First run after upgrade seeds currently known campaigns silently; later runs notify only
+        // campaigns whose IDs have not been seen before (existing keys block repeats for 30 days).
+        var knownCampaignIds = thingsToWatch
+            .Where(campaign => campaign is not null && !string.IsNullOrWhiteSpace(campaign.Id))
+            .Select(campaign => campaign.Id)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        NotificationService.EnsureExistingCampaignsSeeded(BotUser, knownCampaignIds);
+
         // Skip campaigns for games the user asked to avoid.
         if (BotUser.AvoidGames is { Count: > 0 } avoidGames)
         {
@@ -249,7 +278,6 @@ public class TwitchBot : BaseBot<TwitchUser>
             {
                 thingsToWatch.Add(seededCampaign);
                 UpdateAvailableCampaigns(thingsToWatch);
-                await NotifyNewCampaignAsync(seededCampaign);
             }
             else
             {
@@ -313,7 +341,7 @@ public class TwitchBot : BaseBot<TwitchUser>
         {
             if (availableCampaign is not null)
             {
-                await NotifyNewCampaignAsync(availableCampaign);
+                QueueNewCampaignNotification(availableCampaign);
             }
         }
 
@@ -351,7 +379,7 @@ public class TwitchBot : BaseBot<TwitchUser>
                 {
                     thingsToWatch.Add(seededCampaign);
                     UpdateAvailableCampaigns(thingsToWatch);
-                    await NotifyNewCampaignAsync(seededCampaign);
+                    QueueNewCampaignNotification(seededCampaign);
                 }
                 else
                 {

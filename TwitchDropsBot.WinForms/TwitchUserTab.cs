@@ -67,6 +67,7 @@ namespace TwitchDropsBot.WinForms
         private bool _uiSinkSubscribed;
         private int _logLineCount;
         private bool _inventoryDirty;
+        private int _campaignNotesRefreshScheduled;
         private bool _inventoryStatusIsError;
         private bool _hasRenderedInventory;
         private Inventory? _lastRenderedInventory;
@@ -463,6 +464,12 @@ namespace TwitchDropsBot.WinForms
                     return;
                 }
 
+                if (propertyName == nameof(TwitchUser.CampaignNotes))
+                {
+                    ScheduleCampaignNotesRefresh();
+                    return;
+                }
+
                 if (propertyName == nameof(TwitchUser.Inventory))
                 {
                     RunOnUiThreadSafe(HandleInventoryChangedOnUi);
@@ -495,6 +502,46 @@ namespace TwitchDropsBot.WinForms
             {
                 SetInventoryStatusTextOnUi($"Updated {DateTime.Now:HH:mm}", false);
             }
+        }
+
+        private void ScheduleCampaignNotesRefresh()
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                return;
+            }
+
+            if (Interlocked.Exchange(ref _campaignNotesRefreshScheduled, 1) == 1)
+            {
+                return;
+            }
+
+            if (!RunOnUiThreadSafe(HandleCampaignNotesChangedOnUi))
+            {
+                Interlocked.Exchange(ref _campaignNotesRefreshScheduled, 0);
+            }
+        }
+
+        private void HandleCampaignNotesChangedOnUi()
+        {
+            Interlocked.Exchange(ref _campaignNotesRefreshScheduled, 0);
+            if (IsDisposedOrDisposing())
+            {
+                return;
+            }
+
+            if (!IsInventoryTabVisible())
+            {
+                _inventoryDirty = true;
+                return;
+            }
+
+            if (!_hasRenderedInventory || twitchUser.Inventory is null)
+            {
+                return;
+            }
+
+            RenderInventoryFromCache(updateStatusTimestamp: false);
         }
 
         private void HandleInventoryChangedOnUi()

@@ -202,4 +202,39 @@ public class NotificationPayloadTests
         Assert.Equal("stall:tester:campaign-1",
             NotificationService.BuildStallDedupeKey("Tester", "campaign-1"));
     }
+
+    [Theory]
+    [InlineData("", "", "", "", false)]
+    [InlineData("", "", "", "https://hook.test/x", true)]
+    [InlineData("", "", "", "not a url", false)]
+    [InlineData("", "", "chat", "https://hook.test/x", true)]
+    [InlineData("", "token", "", "https://hook.test/x", true)]
+    [InlineData("token", "", "", "https://hook.test/x", true)]
+    [InlineData("", "token", "chat", "", true)]
+    [InlineData("", "token", "", "", false)]
+    [InlineData("", "", "chat", "", false)]
+    [InlineData("https://discord.test/api/webhooks/1/x", "", "", "", true)]
+    public void HasConfiguredChannels_DetectsUsableChannels(
+        string webhookUrl,
+        string telegramToken,
+        string telegramChatId,
+        string genericWebhookUrl,
+        bool expected)
+    {
+        var settings = new BotSettings
+        {
+            WebhookURL = webhookUrl,
+            TelegramBotToken = telegramToken,
+            TelegramChatId = telegramChatId,
+            GenericWebhookUrl = genericWebhookUrl
+        };
+
+        Assert.Equal(expected, NotificationService.HasConfiguredChannels(settings));
+    }
+
+    [Fact]
+    public void HasConfiguredChannels_NullSettings_UsesDefaults()
+    {
+        Assert.False(NotificationService.HasConfiguredChannels(null));
+    }
 }

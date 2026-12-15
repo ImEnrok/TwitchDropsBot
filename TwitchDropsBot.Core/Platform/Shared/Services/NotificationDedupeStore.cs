@@ -75,6 +75,40 @@ public sealed class NotificationDedupeStore
         }
     }
 
+    public bool HasKey(string key)
+    {
+        if (string.IsNullOrWhiteSpace(key))
+        {
+            return false;
+        }
+
+        lock (_lock)
+        {
+            PruneLocked(NormalizeUtc(_utcNow()));
+            return _entries.ContainsKey(key);
+        }
+    }
+
+    /// <summary>
+    /// Records a key as already seen without going through the send check. Used to silently seed
+    /// known campaigns on first run so they are not announced as new.
+    /// </summary>
+    public void MarkSeen(string key)
+    {
+        if (string.IsNullOrWhiteSpace(key))
+        {
+            return;
+        }
+
+        lock (_lock)
+        {
+            var now = NormalizeUtc(_utcNow());
+            PruneLocked(now);
+            _entries[key] = now;
+            TrySaveLocked();
+        }
+    }
+
     private void PruneLocked(DateTime now)
     {
         if (_entries.Count == 0)

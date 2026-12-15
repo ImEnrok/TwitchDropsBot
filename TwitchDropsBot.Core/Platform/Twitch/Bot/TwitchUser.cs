@@ -233,9 +233,9 @@ public class TwitchUser : BotUser
         return CampaignNotes.TryGetValue(campaignId.Trim(), out var note) ? note : null;
     }
 
-    private void ClearCampaignState()
+    private void ClearCampaignState(bool clearNotes)
     {
-        if (!CampaignNotes.IsEmpty)
+        if (clearNotes && !CampaignNotes.IsEmpty)
         {
             CampaignNotes.Clear();
             OnPropertyChanged(nameof(CampaignNotes));
@@ -245,6 +245,15 @@ public class TwitchUser : BotUser
         CurrentDropsProgress = Array.Empty<DropProgressInfo>();
         AvailableCampaigns = Array.Empty<AbstractCampaign>();
         AvailableCampaignsUpdatedAt = null;
+    }
+
+    /// <summary>
+    /// Resets per-cycle campaign selection state and notes when a new bot cycle starts.
+    /// Notes from the previous cycle stay visible while the bot is idle between cycles.
+    /// </summary>
+    public void BeginCycle()
+    {
+        ClearCampaignState(clearNotes: true);
     }
 
     public ITwitchWatchManager WatchManager { get; }
@@ -392,7 +401,7 @@ public class TwitchUser : BotUser
         CurrentDropCurrentSession = null;
         CurrentMinutesWatched = null;
         RequiredMinutesWatched = null;
-        ClearCampaignState();
+        ClearCampaignState(clearNotes: true);
     }
 
     private async Task RunBotLoopAsync()
@@ -439,6 +448,8 @@ public class TwitchUser : BotUser
         Status = BotStatus.Idle;
         CurrentMinutesWatched = null;
         RequiredMinutesWatched = null;
-        ClearCampaignState();
+        // Keep the last cycle's campaign notes so skipped-campaign reasons remain visible while idle;
+        // they are cleared by BeginCycle when the next cycle starts or by Reload/ClearCurrentState.
+        ClearCampaignState(clearNotes: false);
     }
 }
