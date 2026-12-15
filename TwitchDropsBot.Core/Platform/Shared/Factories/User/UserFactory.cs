@@ -5,6 +5,7 @@ using Serilog;
 using Serilog.Core;
 using TwitchDropsBot.Core.Platform.Kick.Bot;
 using TwitchDropsBot.Core.Platform.Kick.Settings;
+using TwitchDropsBot.Core.Platform.Shared.Helpers;
 using TwitchDropsBot.Core.Platform.Shared.Serilog;
 using TwitchDropsBot.Core.Platform.Shared.Settings;
 using TwitchDropsBot.Core.Platform.Twitch.Bot;
@@ -24,8 +25,7 @@ public class UserFactory
 
     private Microsoft.Extensions.Logging.ILogger CreateLogger(string platform, BaseUserSettings settings, UISink? uiSink = null)
     {
-        var logDirectory = Path.Combine(AppContext.BaseDirectory, "logs");
-        Directory.CreateDirectory(logDirectory);
+        var logDirectory = ConfigPathHelper.GetLogsDirectory();
 
         var safeLogin = SanitizeFileName(settings.Login);
         var logFilePath = Path.Combine(logDirectory, $"logs-{platform}-{safeLogin}.log");

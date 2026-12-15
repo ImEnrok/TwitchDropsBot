@@ -44,35 +44,40 @@ The main goal of this project is to help users claim their Twitch and Kick drops
 
 ### Docker
 
-A docker image is available to pull if you want
+Prebuilt images are published to `ghcr.io/imenrok/twitchdropsbot:latest` from tags and `master`. You can also build the image locally with the root `Dockerfile` and `docker-compose.yml`:
 
-docker compose example :
-```yml
-services:
-  twitchdropsbot:
-    container_name: TwitchDropsBot
-    image: ghcr.io/imenrok/twitchdropsbot:latest
-    volumes:
-      - ./config:/app/Configuration
-      - ./logs:/app/logs
-    environment:
-      - ADD_ACCOUNT=false
-      - INSIDE_DOCKER=true
-    restart: unless-stopped
-```
-You need to interact at least once with the bot to add one account. You can achieve this by using this command
 ```bash
-docker compose run --rm twitchdropsbot
+docker compose build
 ```
 
-If you encounter any issue like `Access to the path '/app/Configuration/config.json' is denied.` or empty logs folder.
+The compose file mounts `./config` to `/app/Configuration` and `./logs` to `/app/logs`, enables container mode, and defines a healthcheck for `/app/logs/status.json`.
 
-Check the permission of each volume.
+Add an account once (Twitch or Kick):
+```bash
+docker compose run --rm twitchdropsbot --add-account --platform twitch
+# or
+docker compose run --rm twitchdropsbot --add-account --platform kick
+```
 
-After, you can close the bot and start it by using this command 
+`--platform` makes account setup a one-shot command: it authenticates once and exits without asking "add another?". Without `--platform`, `--add-account` stays interactive. The `ADD_ACCOUNT=true` environment variable works like `--add-account`.
+
+Start the bot in the background:
 ```bash
 docker compose up -d
 ```
+
+Useful console flags (they also work through compose, for example `docker compose run --rm twitchdropsbot --list-accounts`):
+- `--list-accounts` prints configured accounts (platform, login, id, enabled) without tokens and exits.
+- `--doctor` checks config readability, duplicate accounts, and log directory writability, then exits with `0` or `1`.
+- `--status-json <path>` writes a secret-free status snapshot atomically every 15 seconds, on account state changes, and on shutdown. The image default command writes it to `/app/logs/status.json`; the healthcheck requires the file to be non-empty and updated within the last 5 minutes.
+
+Environment variables:
+- `INSIDE_DOCKER=true` stores config in `/app/Configuration`.
+- `CONFIG_DIR` overrides the config directory; `LOGS_DIR` overrides the log directory (defaults to `/app/logs` inside the container).
+- `PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium` and `HOME=/app` are set in the image.
+- `ADD_ACCOUNT=false` is the compose default.
+
+The entrypoint runs as root only long enough to make `/app/Configuration` and `/app/logs` writable for the unprivileged app user (UID 1654), then drops privileges with `setpriv` and runs under `tini` for graceful SIGTERM/SIGINT shutdown. If you see `Access to the path '/app/Configuration/config.json' is denied.` or an empty logs folder with host bind mounts, fix ownership of `./config` and `./logs` on the host (for example `chown -R 1654:1654 config logs`). Keep config files private: they contain account tokens and are never included in status output or account listings.
 
 ### Compiled Version
 

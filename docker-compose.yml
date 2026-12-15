@@ -1,0 +1,21 @@
+services:
+  twitchdropsbot:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: twitchdropsbot:local
+    container_name: TwitchDropsBot
+    environment:
+      - INSIDE_DOCKER=true
+      - ADD_ACCOUNT=false
+    volumes:
+      - ./config:/app/Configuration
+      - ./logs:/app/logs
+    shm_size: 1gb
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "test -s /app/logs/status.json && [ $$(( $$(date +%s) - $$(stat -c %Y /app/logs/status.json) )) -lt 300 ]"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s

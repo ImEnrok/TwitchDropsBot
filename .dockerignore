@@ -23,3 +23,9 @@
 **/values.dev.yaml
 LICENSE
 README.md
+# Local runtime data and planning files (never send config/secrets to the build context)
+.planning
+config
+logs
+**/config.json
+**/config.json.*

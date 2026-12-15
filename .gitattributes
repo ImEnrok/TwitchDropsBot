@@ -61,3 +61,8 @@
 #*.PDF   diff=astextplain
 #*.rtf   diff=astextplain
 #*.RTF   diff=astextplain
+
+# Keep container scripts and definitions LF so they run inside Linux containers
+*.sh text eol=lf
+Dockerfile text eol=lf
+docker-compose.yml text eol=lf

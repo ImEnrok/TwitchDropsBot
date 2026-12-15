@@ -2,19 +2,30 @@
 
 public static class ConfigPathHelper
 {
+    public const string ConfigDirectoryEnvVar = "CONFIG_DIR";
+    public const string LogsDirectoryEnvVar = "LOGS_DIR";
+    public const string InsideDockerEnvVar = "INSIDE_DOCKER";
+
     public static string GetConfigDirectory()
     {
-        var insideDockerEnv = Environment.GetEnvironmentVariable("INSIDE_DOCKER");
-        var isInsideDocker = !string.IsNullOrEmpty(insideDockerEnv) && insideDockerEnv.ToLower() == "true";
+        var directory = ResolveConfigDirectory(
+            Environment.GetEnvironmentVariable(ConfigDirectoryEnvVar),
+            Environment.GetEnvironmentVariable(InsideDockerEnvVar),
+            AppContext.BaseDirectory);
 
-        string directory = isInsideDocker
-            ? Path.Combine(AppContext.BaseDirectory, "Configuration")
-            : AppContext.BaseDirectory;
-
-        if (!Directory.Exists(directory))
-            Directory.CreateDirectory(directory);
-
+        Directory.CreateDirectory(directory);
         return directory;
+    }
+
+    public static string ResolveConfigDirectory(string? configDirOverride, string? insideDockerValue, string baseDirectory)
+    {
+        if (!string.IsNullOrWhiteSpace(configDirOverride))
+            return configDirOverride.Trim();
+
+        var isInsideDocker = string.Equals(insideDockerValue?.Trim(), "true", StringComparison.OrdinalIgnoreCase);
+        return isInsideDocker
+            ? Path.Combine(baseDirectory, "Configuration")
+            : baseDirectory;
     }
 
     public static string GetConfigFilePath(string fileName)
@@ -38,10 +49,19 @@ public static class ConfigPathHelper
 
     public static string GetLogsDirectory()
     {
-        var directory = Path.Combine(AppContext.BaseDirectory, "logs");
-        if (!Directory.Exists(directory))
-            Directory.CreateDirectory(directory);
+        var directory = ResolveLogsDirectory(
+            Environment.GetEnvironmentVariable(LogsDirectoryEnvVar),
+            AppContext.BaseDirectory);
 
+        Directory.CreateDirectory(directory);
         return directory;
+    }
+
+    public static string ResolveLogsDirectory(string? logsDirOverride, string baseDirectory)
+    {
+        if (!string.IsNullOrWhiteSpace(logsDirOverride))
+            return logsDirOverride.Trim();
+
+        return Path.Combine(baseDirectory, "logs");
     }
 }
