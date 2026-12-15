@@ -79,10 +79,12 @@ namespace TwitchDropsBot.WinForms
             try
             {
                 CheckCancellation();
-                var jsonResponse = await TwitchAuthService.GetCodeAsync();
+                var jsonResponse = await TwitchAuthService.GetCodeAsync(token);
                 var deviceCode = jsonResponse.RootElement.GetProperty("device_code").GetString();
                 code = jsonResponse.RootElement.GetProperty("user_code").GetString();
                 var verificationUri = jsonResponse.RootElement.GetProperty("verification_uri").GetString();
+                var (expiresInSeconds, intervalSeconds) =
+                    TwitchAuthService.ReadDeviceCodePollingOptions(jsonResponse.RootElement);
                 CheckCancellation();
 
                 // Update UI with verification URI and user code
@@ -94,7 +96,9 @@ namespace TwitchDropsBot.WinForms
                 });
 
                 CheckCancellation();
-                jsonResponse = await TwitchAuthService.CodeConfirmationAsync(deviceCode, _logger, token);
+                jsonResponse = await TwitchAuthService.CodeConfirmationAsync(
+                    deviceCode, _logger, token,
+                    expiresInSeconds: expiresInSeconds, initialIntervalSeconds: intervalSeconds);
                 CheckCancellation();
 
                 if (jsonResponse == null)

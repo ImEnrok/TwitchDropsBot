@@ -1,10 +1,60 @@
 using System.Net;
+using System.Text.Json;
 using TwitchDropsBot.Core.Platform.Twitch.Services;
 
 namespace TwitchDropsBot.Core.Tests;
 
 public class TwitchAuthResponseTests
 {
+    [Fact]
+    public void ReadDeviceCodePollingOptions_UsesServerExpiresInAndInterval()
+    {
+        using var document = JsonDocument.Parse("{\"device_code\":\"code\",\"expires_in\":1800,\"interval\":7}");
+
+        var options = TwitchAuthService.ReadDeviceCodePollingOptions(document.RootElement);
+
+        Assert.Equal(1800, options.ExpiresInSeconds);
+        Assert.Equal(7, options.IntervalSeconds);
+    }
+
+    [Fact]
+    public void ReadDeviceCodePollingOptions_MissingFields_FallsBackToDefaults()
+    {
+        using var document = JsonDocument.Parse("{\"device_code\":\"code\"}");
+
+        var options = TwitchAuthService.ReadDeviceCodePollingOptions(document.RootElement);
+
+        Assert.Equal(1200, options.ExpiresInSeconds);
+        Assert.Equal(5, options.IntervalSeconds);
+    }
+
+    [Theory]
+    [InlineData("{\"expires_in\":0,\"interval\":0}")]
+    [InlineData("{\"expires_in\":-10,\"interval\":-2}")]
+    [InlineData("{\"expires_in\":\"1800\",\"interval\":\"7\"}")]
+    [InlineData("{\"expires_in\":null,\"interval\":null}")]
+    [InlineData("{\"expires_in\":1.5,\"interval\":2.5}")]
+    public void ReadDeviceCodePollingOptions_InvalidValues_FallBackToDefaults(string json)
+    {
+        using var document = JsonDocument.Parse(json);
+
+        var options = TwitchAuthService.ReadDeviceCodePollingOptions(document.RootElement);
+
+        Assert.Equal(1200, options.ExpiresInSeconds);
+        Assert.Equal(5, options.IntervalSeconds);
+    }
+
+    [Fact]
+    public void ReadDeviceCodePollingOptions_NonObjectRoot_FallsBackToDefaults()
+    {
+        using var document = JsonDocument.Parse("[]");
+
+        var options = TwitchAuthService.ReadDeviceCodePollingOptions(document.RootElement);
+
+        Assert.Equal(1200, options.ExpiresInSeconds);
+        Assert.Equal(5, options.IntervalSeconds);
+    }
+
     [Fact]
     public void Classify_200Ok_WithToken_ReturnsSuccess()
     {

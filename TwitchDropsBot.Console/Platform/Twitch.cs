@@ -15,6 +15,8 @@ public class Twitch
         var deviceCode = jsonResponse.RootElement.GetProperty("device_code").GetString();
         var userCode = jsonResponse.RootElement.GetProperty("user_code").GetString();
         var verificationUri = jsonResponse.RootElement.GetProperty("verification_uri").GetString();
+        var (expiresInSeconds, intervalSeconds) =
+            TwitchAuthService.ReadDeviceCodePollingOptions(jsonResponse.RootElement);
 
         logger.LogInformation($"Please go to {verificationUri} and enter the code: {userCode}");
 
@@ -24,7 +26,9 @@ public class Twitch
             Environment.Exit(1);
         }
 
-        jsonResponse = await TwitchAuthService.CodeConfirmationAsync(deviceCode, logger);
+        jsonResponse = await TwitchAuthService.CodeConfirmationAsync(
+            deviceCode, logger,
+            expiresInSeconds: expiresInSeconds, initialIntervalSeconds: intervalSeconds);
 
         if (jsonResponse == null)
         {

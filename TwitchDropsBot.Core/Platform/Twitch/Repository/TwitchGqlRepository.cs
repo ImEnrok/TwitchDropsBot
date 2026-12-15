@@ -56,6 +56,9 @@ public class TwitchGqlRepository : BotRepository<TwitchUser>
         graphQLClient =
             new GraphQLHttpClient("https://gql.twitch.tv/gql", new SystemTextJsonSerializer(),
                 twitchHttpServiceGql.HttpClient);
+        // GraphQL.Client treats 4xx responses with a well-formed body as valid by default.
+        // Require HTTP success so 401/403 and other 4xx flow through the typed retry/error policy.
+        graphQLClient.Options.IsValidResponseToDeserialize = response => response.IsSuccessStatusCode;
 
         twitchHttpServiceGql.HttpClient.DefaultRequestHeaders.TryAddWithoutValidation("client-session-id", clientSessionId);
         if (!string.IsNullOrEmpty(BotUser.UniqueId))

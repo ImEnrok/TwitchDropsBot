@@ -85,6 +85,27 @@ public class TwitchAuthService
         }
     }
 
+    public static (int ExpiresInSeconds, int IntervalSeconds) ReadDeviceCodePollingOptions(JsonElement deviceCodeResponse)
+    {
+        return (
+            ReadPositiveOption(deviceCodeResponse, "expires_in", DefaultDeviceCodeLifetimeSeconds),
+            ReadPositiveOption(deviceCodeResponse, "interval", DefaultPollIntervalSeconds));
+    }
+
+    private static int ReadPositiveOption(JsonElement deviceCodeResponse, string propertyName, int fallback)
+    {
+        if (deviceCodeResponse.ValueKind == JsonValueKind.Object &&
+            deviceCodeResponse.TryGetProperty(propertyName, out var element) &&
+            element.ValueKind == JsonValueKind.Number &&
+            element.TryGetInt32(out var value) &&
+            value > 0)
+        {
+            return value;
+        }
+
+        return fallback;
+    }
+
     public static async Task<JsonDocument> GetCodeAsync(CancellationToken ct = default)
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, "https://id.twitch.tv/oauth2/device");
