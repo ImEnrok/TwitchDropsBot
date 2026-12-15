@@ -402,6 +402,10 @@ public class TwitchBot : BaseBot<TwitchUser>
         {
             throw;
         }
+        catch (TwitchAuthExpiredException)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
             Logger.LogError(ex, "Failed to refresh inventory");
