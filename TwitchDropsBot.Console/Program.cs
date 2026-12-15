@@ -31,33 +31,18 @@ if (options.ShowHelp)
 
 Mutex? singleInstance = null;
 string? mutexWarning = null;
-try
-{
-    singleInstance = new Mutex(true, "TwitchDropsBot.SingleInstance", out var isNewInstance);
-    if (!isNewInstance)
-    {
-        System.Console.Error.WriteLine("TwitchDropsBot is already running.");
-        return 0;
-    }
-}
-catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-{
-    // Containers running with an arbitrary UID can fail to create named system mutexes.
-    mutexWarning = ex.Message;
-}
 
 try
 {
+    // Read-only diagnostics never start bots and must work even while another instance is running.
     if (options.ListAccounts)
     {
-        WriteMutexWarningToStderr(mutexWarning);
         var listConfigPath = ConfigPathHelper.GetConfigFilePath("config.json");
         return ConsoleCommands.ListAccounts(listConfigPath);
     }
 
     if (options.Doctor)
     {
-        WriteMutexWarningToStderr(mutexWarning);
         var configDirectory = ConfigPathHelper.ResolveConfigDirectory(
             Environment.GetEnvironmentVariable(ConfigPathHelper.ConfigDirectoryEnvVar),
             Environment.GetEnvironmentVariable(ConfigPathHelper.InsideDockerEnvVar),
@@ -67,6 +52,21 @@ try
             Environment.GetEnvironmentVariable(ConfigPathHelper.LogsDirectoryEnvVar),
             AppContext.BaseDirectory);
         return ConsoleCommands.RunDoctor(doctorConfigPath, doctorLogDirectory);
+    }
+
+    try
+    {
+        singleInstance = new Mutex(true, "TwitchDropsBot.SingleInstance", out var isNewInstance);
+        if (!isNewInstance)
+        {
+            System.Console.Error.WriteLine("TwitchDropsBot is already running.");
+            return 1;
+        }
+    }
+    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+    {
+        // Containers running with an arbitrary UID can fail to create named system mutexes.
+        mutexWarning = ex.Message;
     }
 
     var builder = new ConfigurationBuilder()
@@ -210,13 +210,4 @@ catch (Exception ex)
 finally
 {
     singleInstance?.Dispose();
-}
-
-static void WriteMutexWarningToStderr(string? warning)
-{
-    if (warning is not null)
-    {
-        System.Console.Error.WriteLine(
-            $"Warning: single-instance guard unavailable ({warning}); continuing without it.");
-    }
 }
