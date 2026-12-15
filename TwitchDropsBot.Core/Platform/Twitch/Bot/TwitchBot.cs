@@ -189,7 +189,8 @@ public class TwitchBot : BaseBot<TwitchUser>
                 if (!x.Game!.IsFavorite)
                     return int.MaxValue;
 
-                var idx = favoriteGameNames.IndexOf(x.Game.DisplayName);
+                var gameName = x.Game.DisplayName ?? x.Game.Name;
+                var idx = FindFavoriteGameIndex(favoriteGameNames, gameName);
                 return idx == -1 ? int.MaxValue : idx;
             })
             .ThenBy(x => x.GetEndDate())
@@ -215,9 +216,20 @@ public class TwitchBot : BaseBot<TwitchUser>
         User? broadcaster = null;
         AbstractCampaign? campaign = null;
         var startedCampaigns = 0;
+        var selectionAttempts = 0;
+        const int maxSelectionAttempts = 500;
 
         do
         {
+            RunCancellationToken.ThrowIfCancellationRequested();
+            selectionAttempts++;
+            if (selectionAttempts > maxSelectionAttempts)
+            {
+                Logger.LogWarning("Stopped campaign selection after {Attempts} attempts to avoid an endless loop.",
+                    maxSelectionAttempts);
+                throw new NoBroadcasterOrNoCampaignLeft();
+            }
+
             if (thingsToWatch.Count == 0)
             {
                 if (seedAttempted)
@@ -243,12 +255,7 @@ public class TwitchBot : BaseBot<TwitchUser>
             if (campaign is null)
             {
                 Logger.LogInformation("No campaign found.");
-                if (thingsToWatch.Count == 1)
-                {
-                    throw new NoBroadcasterOrNoCampaignLeft();
-                }
-
-                continue;
+                throw new NoBroadcasterOrNoCampaignLeft();
             }
 
             if (broadcaster is null)
@@ -322,8 +329,9 @@ public class TwitchBot : BaseBot<TwitchUser>
                 continue;
             }
 
-            if (dropCurrentRewardGroup.Self.CurrentMinutesWatched >
-                dropCurrentRewardGroup.ProgressCriteria.Requirements.MinutesWatched)
+            if (dropCurrentRewardGroup.Self?.CurrentMinutesWatched is int currentWatched &&
+                dropCurrentRewardGroup.ProgressCriteria?.Requirements?.MinutesWatched is int requiredWatched &&
+                currentWatched > requiredWatched)
             {
                 Logger.LogInformation("CurrentMinutesWatched > requiredMinutesWatched, skipping");
                 thingsToWatch.Remove(campaign);
@@ -369,6 +377,25 @@ public class TwitchBot : BaseBot<TwitchUser>
         }
 
         Logger.LogDebug("Loop ended");
+    }
+
+    private static int FindFavoriteGameIndex(IReadOnlyList<string> favoriteGames, string? gameName)
+    {
+        var target = gameName?.Trim();
+        if (string.IsNullOrEmpty(target))
+        {
+            return -1;
+        }
+
+        for (var i = 0; i < favoriteGames.Count; i++)
+        {
+            if (string.Equals(favoriteGames[i]?.Trim(), target, StringComparison.OrdinalIgnoreCase))
+            {
+                return i;
+            }
+        }
+
+        return -1;
     }
 
     public async Task<InventoryRefreshResult> RefreshInventoryAsync(bool claimRewards = false)
@@ -423,10 +450,16 @@ public class TwitchBot : BaseBot<TwitchUser>
     private async Task<AbstractCampaign?> TrySeedCampaignForGameAsync(string gameName)
     {
         RunCancellationToken.ThrowIfCancellationRequested();
+        var normalizedGameName = gameName?.Trim() ?? string.Empty;
+
+        if (string.IsNullOrEmpty(normalizedGameName))
+        {
+            return null;
+        }
 
         try
         {
-            var game = await BotUser.TwitchRepository.FetchGameByNameAsync(gameName);
+            var game = await BotUser.TwitchRepository.FetchGameByNameAsync(normalizedGameName);
 
             if (game is null || string.IsNullOrEmpty(game.Slug))
             {
@@ -476,7 +509,7 @@ public class TwitchBot : BaseBot<TwitchUser>
                     for (var i = 0; i < 3; i++)
                     {
                         RunCancellationToken.ThrowIfCancellationRequested();
-                        await BotUser.WatchManager.WatchStreamAsync(broadcaster, game);
+                        await WatchStreamWithRetryAsync(broadcaster, game);
                         await Task.Delay(TimeSpan.FromSeconds(35), RunCancellationToken);
                     }
 
@@ -490,22 +523,26 @@ public class TwitchBot : BaseBot<TwitchUser>
                         campaign.Status == "ACTIVE" &&
                         campaign.Game is not null &&
                         (string.Equals(campaign.Game.Slug, game.Slug, StringComparison.OrdinalIgnoreCase) ||
-                         string.Equals(campaign.Game.DisplayName ?? campaign.Game.Name, gameName,
+                         string.Equals((campaign.Game.DisplayName ?? campaign.Game.Name)?.Trim(), normalizedGameName,
                              StringComparison.OrdinalIgnoreCase)));
 
                     if (seededCampaign is not null)
                     {
                         seededCampaign.Game!.IsFavorite = true;
-                        Logger.LogInformation("New campaign seeded: {name} ({gameName})", seededCampaign.Name, gameName);
+                        Logger.LogInformation("New campaign seeded: {name} ({gameName})", seededCampaign.Name, normalizedGameName);
                         return seededCampaign;
                     }
 
                     // Watched this channel, but Twitch hasn't registered the campaign yet РІР‚вЂќ
                     // it should show up in the Inventory within a few minutes.
-                    _seedFailures[gameName.Trim()] = DateTime.UtcNow;
+                    _seedFailures[normalizedGameName] = DateTime.UtcNow;
                     return null;
                 }
                 catch (StreamOffline)
+                {
+                    BotUser.WatchManager.Close();
+                }
+                catch (WrongCategoryException)
                 {
                     BotUser.WatchManager.Close();
                 }
@@ -516,9 +553,20 @@ public class TwitchBot : BaseBot<TwitchUser>
             BotUser.WatchManager.Close();
             throw;
         }
+        catch (TwitchAuthExpiredException)
+        {
+            BotUser.WatchManager.Close();
+            throw;
+        }
+        catch (TwitchTransientException)
+        {
+            BotUser.WatchManager.Close();
+            throw;
+        }
         catch (Exception ex)
         {
-            Logger.LogError(ex, "Failed to seed a campaign for {gameName}", gameName);
+            BotUser.WatchManager.Close();
+            Logger.LogError(ex, "Failed to seed a campaign for {gameName}", normalizedGameName);
         }
 
         return null;
@@ -631,19 +679,33 @@ public class TwitchBot : BaseBot<TwitchUser>
 
     private async Task<DropsCampaign?> FetchCampaignProgress(User broadcaster, AbstractCampaign campaign)
     {
+        RunCancellationToken.ThrowIfCancellationRequested();
+
         try
         {
             var campaignsProgress = await BotUser.TwitchRepository.FetchDropCampaignsProgressAsync(broadcaster);
-            return campaignsProgress.FirstOrDefault(x => x.Id == campaign.Id);
+            return campaignsProgress?.FirstOrDefault(x => x is not null && x.Id == campaign.Id);
         }
         catch (OperationCanceledException) when (RunCancellationToken.IsCancellationRequested)
         {
             throw;
         }
+        catch (TwitchAuthExpiredException)
+        {
+            throw;
+        }
+        catch (TwitchTransientException)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
-            Logger.LogError(ex, "Error fetching campaign progress");
-            return null;
+            // Do not mask transport/GraphQL failures as "campaign has no progress"; treat them as transient
+            // so the bot retries quickly instead of starting the campaign watch loop again.
+            Logger.LogWarning("Failed to fetch campaign progress for {CampaignName} ({ErrorType}).",
+                campaign.Name, ex.GetType().Name);
+            throw new TwitchTransientException(
+                $"Failed to fetch progress for campaign '{campaign.Name}': {ex.Message}", null, ex);
         }
     }
 
@@ -657,6 +719,11 @@ public class TwitchBot : BaseBot<TwitchUser>
             {
                 foreach (var group in campaignProgress.RewardGroups)
                 {
+                    if (group is null)
+                    {
+                        continue;
+                    }
+
                     list.Add(new DropProgressInfo
                     {
                         Name = group.Name,
@@ -664,12 +731,20 @@ public class TwitchBot : BaseBot<TwitchUser>
                         RequiredProgress = group.ProgressCriteria?.Requirements?.MinutesWatched ?? 0,
                         IsClaimed = group.Self?.Status == "CLAIMED",
                         IsActive = group.Id == dropCurrentRewardGroup.Id,
-                        ImageUrl = group.Rewards.FirstOrDefault()?.ThumbnailURL
+                        ImageUrl = group.Rewards?.FirstOrDefault()?.ThumbnailURL
                     });
                 }
             }
         }
         catch (OperationCanceledException) when (RunCancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (TwitchAuthExpiredException)
+        {
+            throw;
+        }
+        catch (TwitchTransientException)
         {
             throw;
         }
@@ -687,7 +762,7 @@ public class TwitchBot : BaseBot<TwitchUser>
                 RequiredProgress = dropCurrentRewardGroup.ProgressCriteria?.Requirements?.MinutesWatched ?? 0,
                 IsClaimed = dropCurrentRewardGroup.Self?.Status == "CLAIMED",
                 IsActive = true,
-                ImageUrl = dropCurrentRewardGroup.Rewards.FirstOrDefault()?.ThumbnailURL
+                ImageUrl = dropCurrentRewardGroup.Rewards?.FirstOrDefault()?.ThumbnailURL
             });
         }
         return list;
@@ -696,12 +771,15 @@ public class TwitchBot : BaseBot<TwitchUser>
     private async Task<DropsRewardGroup?> CheckDropProgress(User broadcaster, AbstractCampaign campaign)
     {
         var campaignProgress = await FetchCampaignProgress(broadcaster, campaign);
-        if (campaignProgress is null) return null;
+        if (campaignProgress?.RewardGroups is null) return null;
 
         //Remove every drop where
         var filteredCampaignProgress = campaignProgress.RewardGroups
-            .Where(x => x.Self != null && x.Self.CurrentMinutesWatched < x.ProgressCriteria.Requirements.MinutesWatched)
-            .OrderBy(x => x.ProgressCriteria.Requirements.MinutesWatched).ToList();
+            .Where(x => x is not null &&
+                        x.Self is not null &&
+                        x.ProgressCriteria?.Requirements?.MinutesWatched is int requiredMinutes &&
+                        (x.Self.CurrentMinutesWatched ?? 0) < requiredMinutes)
+            .OrderBy(x => x.ProgressCriteria!.Requirements!.MinutesWatched).ToList();
 
         return filteredCampaignProgress.FirstOrDefault();
     }
@@ -721,7 +799,7 @@ public class TwitchBot : BaseBot<TwitchUser>
             for (var i = 0; i < 3; i++)
             {
                 RunCancellationToken.ThrowIfCancellationRequested();
-                await BotUser.WatchManager.WatchStreamAsync(broadcaster, campaign.Game);
+                await WatchStreamWithRetryAsync(broadcaster, campaign.Game);
                 await Task.Delay(TimeSpan.FromSeconds(35), RunCancellationToken);
             }
 
@@ -745,6 +823,34 @@ public class TwitchBot : BaseBot<TwitchUser>
             BotUser.WatchManager.Close();
             throw;
         }
+        catch (TwitchAuthExpiredException)
+        {
+            BotUser.WatchManager.Close();
+            throw;
+        }
+        catch (TwitchTransientException)
+        {
+            BotUser.WatchManager.Close();
+            throw;
+        }
+        catch (StreamOffline ex)
+        {
+            BotUser.WatchManager.Close();
+            Logger.LogInformation("Campaign {campaignName} could not be started: {Message}", campaign.Name, ex.Message);
+            return null;
+        }
+        catch (WrongCategoryException ex)
+        {
+            BotUser.WatchManager.Close();
+            Logger.LogInformation("Campaign {campaignName} could not be started: {Message}", campaign.Name, ex.Message);
+            return null;
+        }
+        catch (CurrentDropSessionChanged)
+        {
+            BotUser.WatchManager.Close();
+            Logger.LogInformation("Campaign {campaignName} session changed while starting", campaign.Name);
+            return null;
+        }
         catch (System.Exception ex)
         {
             BotUser.WatchManager.Close();
@@ -758,39 +864,25 @@ public class TwitchBot : BaseBot<TwitchUser>
         AbstractCampaign campaign,
         int? minutes = null)
     {
-        var stuckCounter = 0;
+        var canary = new WatchStallCanary();
         var previousMinuteWatched = 0;
         var minuteWatched = dropCurrentSession.CurrentMinutesWatched;
         var requiredMinutesToWatch = dropCurrentSession.RequiredMinutesWatched;
 
         BotUser.CurrentMinutesWatched = minuteWatched;
         BotUser.RequiredMinutesWatched = requiredMinutesToWatch;
+        canary.RecordProgress(minuteWatched, DateTime.UtcNow);
 
-        while (minuteWatched <
-               (minutes ?? requiredMinutesToWatch) ||
-               dropCurrentSession.RequiredMinutesWatched == 0) // While all the drops are not claimed
+        try
         {
-            RunCancellationToken.ThrowIfCancellationRequested();
+            while (minuteWatched <
+                   (minutes ?? requiredMinutesToWatch) ||
+                   dropCurrentSession.RequiredMinutesWatched == 0) // While all the drops are not claimed
+            {
+                RunCancellationToken.ThrowIfCancellationRequested();
 
-            try
-            {
-                await BotUser.WatchManager
-                    .WatchStreamAsync(broadcaster, campaign.Game); // If not live, it will throw a 404 error    
-            }
-            catch (OperationCanceledException) when (RunCancellationToken.IsCancellationRequested)
-            {
-                BotUser.WatchManager.Close();
-                throw;
-            }
-            catch (System.Exception ex)
-            {
-                Logger.LogError(ex, ex.Message);
-                BotUser.WatchManager.Close();
-                throw new StreamOffline();
-            }
+                await WatchStreamWithRetryAsync(broadcaster, campaign.Game);
 
-            try
-            {
                 var newDropCurrentSession =
                     await BotUser.TwitchRepository.FetchCurrentSessionContextAsync(broadcaster);
 
@@ -806,92 +898,98 @@ public class TwitchBot : BaseBot<TwitchUser>
                 BotUser.CurrentDropCurrentSession = dropCurrentSession;
                 BotUser.CurrentMinutesWatched = dropCurrentSession.CurrentMinutesWatched;
                 BotUser.RequiredMinutesWatched = dropCurrentSession.RequiredMinutesWatched;
-            }
-            catch (OperationCanceledException) when (RunCancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (System.Exception ex)
-            {
-                Logger.LogError(ex, ex.Message);
-            }
 
-            minuteWatched = dropCurrentSession.CurrentMinutesWatched;
+                minuteWatched = dropCurrentSession.CurrentMinutesWatched;
+                requiredMinutesToWatch = dropCurrentSession.RequiredMinutesWatched;
 
-            if (previousMinuteWatched == minuteWatched)
-            {
-                stuckCounter++;
-            }
-            else
-            {
-                stuckCounter = 0;
-            }
+                var now = DateTime.UtcNow;
+                canary.RecordProgress(minuteWatched, now);
+                var stallAction = canary.Evaluate(now);
 
-            if (stuckCounter >= 30)
-            {
-                BotUser.WatchManager.Close();
-                await BotUser.WatchManager.WatchStreamAsync(broadcaster, campaign.Game);
-                await Task.Delay(TimeSpan.FromSeconds(20), RunCancellationToken);
-
-                var newDropCurrentSession =
-                    await BotUser.TwitchRepository.FetchCurrentSessionContextAsync(broadcaster);
-
-                if (newDropCurrentSession is null)
+                if (stallAction == WatchStallAction.ResetSession)
                 {
-                    Logger.LogInformation("Can't fetch new current drop session after being stuck");
+                    await HandleWatchStallResetAsync(broadcaster, campaign, canary);
+
+                    var refreshedSession =
+                        await BotUser.TwitchRepository.FetchCurrentSessionContextAsync(broadcaster);
+                    if (refreshedSession is null)
+                    {
+                        Logger.LogInformation("Can't fetch new current drop session after resetting watch session");
+                    }
+                    else
+                    {
+                        dropCurrentSession = refreshedSession;
+                        BotUser.CurrentDropCurrentSession = dropCurrentSession;
+                        minuteWatched = dropCurrentSession.CurrentMinutesWatched;
+                        requiredMinutesToWatch = dropCurrentSession.RequiredMinutesWatched;
+                        BotUser.CurrentMinutesWatched = minuteWatched;
+                        BotUser.RequiredMinutesWatched = requiredMinutesToWatch;
+                    }
+
+                    await RefreshInventoryAsync(claimRewards: false);
+                    await WatchStreamWithRetryAsync(broadcaster, campaign.Game);
                 }
-                else
+                else if (stallAction == WatchStallAction.SwitchChannel)
                 {
-                    dropCurrentSession = newDropCurrentSession;
-                }
-            }
-
-            if (string.IsNullOrEmpty(dropCurrentSession.DropId))
-            {
-                if (requiredMinutesToWatch - previousMinuteWatched <= 2)
-                {
-                    break;
-                }
-
-                Logger.LogInformation("No drop current session found");
-                //Check if the stream still alive
-
-                var broadcasterData = BotUser.TwitchRepository.FetchStreamInformationAsync(broadcaster.Login);
-
-                if (broadcasterData?.Result is null)
-                {
-                    throw new System.Exception("No broadcaster data found");
-                }
-
-                if (!broadcasterData.Result.IsLive())
-                {
+                    Logger.LogWarning(
+                        "No drop progress for {Minutes} minute(s) while watching {Broadcaster}; switching to another campaign/channel.",
+                        (int)canary.SwitchThreshold.TotalMinutes, broadcaster.Login);
                     BotUser.WatchManager.Close();
-                    throw new StreamOffline();
+                    throw new CurrentDropSessionChanged();
                 }
 
-                BotUser.WatchManager.Close();
-                throw new CurrentDropSessionChanged();
+                if (string.IsNullOrEmpty(dropCurrentSession.DropId))
+                {
+                    if (requiredMinutesToWatch - previousMinuteWatched <= 2)
+                    {
+                        break;
+                    }
+
+                    Logger.LogInformation("No drop current session found");
+                    // Check if the stream is still alive.
+
+                    var broadcasterData = await BotUser.TwitchRepository.FetchStreamInformationAsync(broadcaster.Login);
+
+                    if (broadcasterData is null)
+                    {
+                        Logger.LogWarning("No broadcaster data found for {Broadcaster}; switching session.",
+                            broadcaster.Login);
+                        BotUser.WatchManager.Close();
+                        throw new CurrentDropSessionChanged();
+                    }
+
+                    if (!broadcasterData.IsLive())
+                    {
+                        BotUser.WatchManager.Close();
+                        throw new StreamOffline();
+                    }
+
+                    BotUser.WatchManager.Close();
+                    throw new CurrentDropSessionChanged();
+                }
+
+                previousMinuteWatched = minuteWatched;
+
+                Logger.LogInformation(
+                    $"Waiting 20 seconds... {minuteWatched}/{requiredMinutesToWatch} minutes watched.");
+
+                await Task.Delay(TimeSpan.FromSeconds(20), RunCancellationToken);
             }
-
-            previousMinuteWatched = minuteWatched;
-
-            Logger.LogInformation(
-                $"Waiting 20 seconds... {minuteWatched}/{requiredMinutesToWatch} minutes watched.");
-
-            await Task.Delay(TimeSpan.FromSeconds(20), RunCancellationToken);
         }
-
-        BotUser.WatchManager.Close();
+        finally
+        {
+            BotUser.WatchManager.Close();
+        }
     }
 
     private async Task WatchStreamAsync(User broadcaster, DropsRewardGroup dropCurrentRewardGroup,
         AbstractCampaign campaign,
         int? minutes = null)
     {
-        var stuckCounter = 0;
+        var canary = new WatchStallCanary();
         var previousMinuteWatched = 0;
-        var minuteWatched = dropCurrentRewardGroup.Self.CurrentMinutesWatched;
-        var requiredMinutesToWatch = dropCurrentRewardGroup.ProgressCriteria.Requirements.MinutesWatched;
+        var minuteWatched = dropCurrentRewardGroup.Self?.CurrentMinutesWatched;
+        var requiredMinutesToWatch = dropCurrentRewardGroup.ProgressCriteria?.Requirements?.MinutesWatched;
 
         BotUser.CurrentMinutesWatched = minuteWatched;
         BotUser.RequiredMinutesWatched = requiredMinutesToWatch;
@@ -899,7 +997,7 @@ public class TwitchBot : BaseBot<TwitchUser>
         if (minuteWatched.HasValue && requiredMinutesToWatch.HasValue)
         {
             var uniqueKey = $"twitch-{BotUser.Login}-{campaign.Id}";
-            var itemImage = dropCurrentRewardGroup.Rewards.FirstOrDefault()?.ThumbnailURL ?? campaign.Game?.BoxArtUrl ?? string.Empty;
+            var itemImage = dropCurrentRewardGroup.Rewards?.FirstOrDefault()?.ThumbnailURL ?? campaign.Game?.BoxArtUrl ?? string.Empty;
             var dropsProgress = await GetTwitchProgressListAsync(broadcaster, campaign, dropCurrentRewardGroup);
             await NotificationService.SendOrUpdateProgressNotification(
                 BotUser,
@@ -911,141 +1009,245 @@ public class TwitchBot : BaseBot<TwitchUser>
             );
         }
 
-        while (minuteWatched <= requiredMinutesToWatch)
+        canary.RecordProgress(minuteWatched ?? 0, DateTime.UtcNow);
+
+        try
         {
-            RunCancellationToken.ThrowIfCancellationRequested();
+            while (minuteWatched <= requiredMinutesToWatch)
+            {
+                RunCancellationToken.ThrowIfCancellationRequested();
 
-            try
-            {
-                await BotUser.WatchManager
-                    .WatchStreamAsync(broadcaster, campaign.Game); // If not live, it will throw a 404 error    
-            }
-            catch (OperationCanceledException) when (RunCancellationToken.IsCancellationRequested)
-            {
-                BotUser.WatchManager.Close();
-                throw;
-            }
-            catch (System.Exception ex)
-            {
-                Logger.LogError(ex, ex.Message);
-                BotUser.WatchManager.Close();
-                throw new StreamOffline();
-            }
+                await WatchStreamWithRetryAsync(broadcaster, campaign.Game);
 
-            try
-            {
-                var newDropCurrentSession = await CheckDropProgress(broadcaster, campaign);
+                var newDropCurrentRewardGroup = await CheckDropProgress(broadcaster, campaign);
 
-                if (newDropCurrentSession is null)
+                if (newDropCurrentRewardGroup is null)
                 {
                     Logger.LogInformation("No more campaign progress found");
                     break;
                 }
-                else
+
+                dropCurrentRewardGroup = newDropCurrentRewardGroup;
+                minuteWatched = dropCurrentRewardGroup.Self?.CurrentMinutesWatched;
+                requiredMinutesToWatch = dropCurrentRewardGroup.ProgressCriteria?.Requirements?.MinutesWatched ?? requiredMinutesToWatch;
+
+                BotUser.CurrentMinutesWatched = minuteWatched;
+                BotUser.RequiredMinutesWatched = requiredMinutesToWatch;
+
+                var now = DateTime.UtcNow;
+                canary.RecordProgress(minuteWatched ?? 0, now);
+                var stallAction = canary.Evaluate(now);
+
+                if (stallAction == WatchStallAction.ResetSession)
                 {
-                    dropCurrentRewardGroup = newDropCurrentSession;
+                    await HandleWatchStallResetAsync(broadcaster, campaign, canary);
+
+                    var refreshedProgress = await CheckDropProgress(broadcaster, campaign);
+                    if (refreshedProgress is null)
+                    {
+                        Logger.LogInformation("No more campaign progress found after resetting the watch session");
+                    }
+                    else
+                    {
+                        dropCurrentRewardGroup = refreshedProgress;
+                        minuteWatched = dropCurrentRewardGroup.Self?.CurrentMinutesWatched;
+                        requiredMinutesToWatch = dropCurrentRewardGroup.ProgressCriteria?.Requirements?.MinutesWatched ?? requiredMinutesToWatch;
+                        BotUser.CurrentMinutesWatched = minuteWatched;
+                        BotUser.RequiredMinutesWatched = requiredMinutesToWatch;
+                    }
+
+                    await RefreshInventoryAsync(claimRewards: false);
+                    await WatchStreamWithRetryAsync(broadcaster, campaign.Game);
+                }
+                else if (stallAction == WatchStallAction.SwitchChannel)
+                {
+                    Logger.LogWarning(
+                        "No drop progress for {Minutes} minute(s) while watching {Broadcaster}; switching to another campaign/channel.",
+                        (int)canary.SwitchThreshold.TotalMinutes, broadcaster.Login);
+                    BotUser.WatchManager.Close();
+                    throw new CurrentDropSessionChanged();
                 }
 
-                // BotUser.CurrentDropCurrentSession = dropCurrentSession;
+                if (string.IsNullOrEmpty(dropCurrentRewardGroup.Id))
+                {
+                    if (requiredMinutesToWatch - previousMinuteWatched <= 2)
+                    {
+                        break;
+                    }
+
+                    Logger.LogInformation("No drop current session found");
+                    // Check if the stream is still alive.
+
+                    var broadcasterData = await BotUser.TwitchRepository.FetchStreamInformationAsync(broadcaster.Login);
+
+                    if (broadcasterData is null)
+                    {
+                        Logger.LogWarning("No broadcaster data found for {Broadcaster}; switching session.",
+                            broadcaster.Login);
+                        BotUser.WatchManager.Close();
+                        throw new CurrentDropSessionChanged();
+                    }
+
+                    if (!broadcasterData.IsLive())
+                    {
+                        BotUser.WatchManager.Close();
+                        throw new StreamOffline();
+                    }
+
+                    BotUser.WatchManager.Close();
+                    throw new CurrentDropSessionChanged();
+                }
+
+                if (minuteWatched is null)
+                {
+                    Logger.LogError("Minute watched is null");
+                    BotUser.WatchManager.Close();
+                    throw new InvalidOperationException("Minute watched is null");
+                }
+
+                previousMinuteWatched = minuteWatched.Value;
+
+                Logger.LogInformation(
+                    $"Waiting 60 seconds... {minuteWatched}/{requiredMinutesToWatch} minutes watched.");
+
+                if (requiredMinutesToWatch.HasValue)
+                {
+                    var uniqueKey = $"twitch-{BotUser.Login}-{campaign.Id}";
+                    var itemImage = dropCurrentRewardGroup.Rewards?.FirstOrDefault()?.ThumbnailURL ?? campaign.Game?.BoxArtUrl ?? string.Empty;
+                    var dropsProgress = await GetTwitchProgressListAsync(broadcaster, campaign, dropCurrentRewardGroup);
+                    await NotificationService.SendOrUpdateProgressNotification(
+                        BotUser,
+                        campaign.Game?.DisplayName ?? campaign.Game?.Name ?? "Unknown Game",
+                        campaign.Name ?? "Unknown Campaign",
+                        itemImage,
+                        dropsProgress,
+                        uniqueKey
+                    );
+                }
+
+                await Task.Delay(TimeSpan.FromSeconds(60), RunCancellationToken);
+            }
+        }
+        finally
+        {
+            BotUser.WatchManager.Close();
+        }
+    }
+
+    private const int MaxWatchTransientAttempts = 4;
+
+    private static readonly TimeSpan[] WatchTransientRetryDelays =
+    {
+        TimeSpan.FromSeconds(5),
+        TimeSpan.FromSeconds(10),
+        TimeSpan.FromSeconds(20),
+    };
+
+    private static bool IsTransientWatchException(Exception ex)
+    {
+        return ex is TwitchTransientException or HttpRequestException or TimeoutException or OperationCanceledException;
+    }
+
+    private static string DescribeWatchException(Exception ex)
+    {
+        return ex switch
+        {
+            TwitchTransientException transient => $"TwitchTransientException: {transient.Message}",
+            HttpRequestException http when http.StatusCode is { } status => $"HttpRequestException HTTP {(int)status}",
+            HttpRequestException => "HttpRequestException",
+            OperationCanceledException => "OperationCanceledException (timeout)",
+            _ => ex.GetType().Name,
+        };
+    }
+
+    private async Task WatchStreamWithRetryAsync(User broadcaster, Game game)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                await BotUser.WatchManager.WatchStreamAsync(broadcaster, game);
+                return;
             }
             catch (OperationCanceledException) when (RunCancellationToken.IsCancellationRequested)
             {
+                BotUser.WatchManager.Close();
                 throw;
             }
-            catch (System.Exception ex)
-            {
-                Logger.LogError(ex, ex.Message);
-            }
-
-            minuteWatched = dropCurrentRewardGroup.Self.CurrentMinutesWatched;
-            BotUser.CurrentMinutesWatched = minuteWatched;
-            BotUser.RequiredMinutesWatched = dropCurrentRewardGroup.ProgressCriteria.Requirements.MinutesWatched;
-
-            if (previousMinuteWatched == minuteWatched)
-            {
-                stuckCounter++;
-            }
-            else
-            {
-                stuckCounter = 0;
-            }
-
-            if (stuckCounter >= 10)
+            catch (TwitchAuthExpiredException)
             {
                 BotUser.WatchManager.Close();
-                await BotUser.WatchManager.WatchStreamAsync(broadcaster, campaign.Game);
-                await Task.Delay(TimeSpan.FromSeconds(20), RunCancellationToken);
-
-                var newDropCurrentSession = await CheckDropProgress(broadcaster, campaign);
-
-                if (newDropCurrentSession is null)
-                {
-                    Logger.LogInformation("No more campaign progress found after being stuck");
-                }
-                else
-                {
-                    dropCurrentRewardGroup = newDropCurrentSession;
-                }
+                throw;
             }
-
-            if (string.IsNullOrEmpty(dropCurrentRewardGroup.Id))
+            catch (StreamOffline)
             {
-                if (requiredMinutesToWatch - previousMinuteWatched <= 2)
-                {
-                    break;
-                }
-
-                Logger.LogInformation("No drop current session found");
-                //Check if the stream still alive
-
-                var broadcasterData = BotUser.TwitchRepository.FetchStreamInformationAsync(broadcaster.Login);
-
-                if (broadcasterData?.Result is null)
-                {
-                    throw new System.Exception("No broadcaster data found");
-                }
-
-                if (!broadcasterData.Result.IsLive())
-                {
-                    BotUser.WatchManager.Close();
-                    throw new StreamOffline();
-                }
-
                 BotUser.WatchManager.Close();
-                throw new CurrentDropSessionChanged();
+                throw;
             }
-
-            if (minuteWatched is null)
+            catch (WrongCategoryException)
             {
-                Logger.LogError("Minute watched is null");
                 BotUser.WatchManager.Close();
-                throw new System.Exception("Minute watched is null");
+                throw;
             }
-
-            previousMinuteWatched = minuteWatched.Value;
-
-            Logger.LogInformation(
-                $"Waiting 60 seconds... {minuteWatched}/{requiredMinutesToWatch} minutes watched.");
-
-            if (requiredMinutesToWatch.HasValue)
+            catch (CurrentDropSessionChanged)
             {
-                var uniqueKey = $"twitch-{BotUser.Login}-{campaign.Id}";
-                var itemImage = dropCurrentRewardGroup.Rewards.FirstOrDefault()?.ThumbnailURL ?? campaign.Game?.BoxArtUrl ?? string.Empty;
-                var dropsProgress = await GetTwitchProgressListAsync(broadcaster, campaign, dropCurrentRewardGroup);
-                await NotificationService.SendOrUpdateProgressNotification(
-                    BotUser,
-                    campaign.Game?.DisplayName ?? campaign.Game?.Name ?? "Unknown Game",
-                    campaign.Name ?? "Unknown Campaign",
-                    itemImage,
-                    dropsProgress,
-                    uniqueKey
-                );
+                BotUser.WatchManager.Close();
+                throw;
             }
+            catch (Exception ex) when (IsTransientWatchException(ex))
+            {
+                BotUser.WatchManager.Close();
 
-            await Task.Delay(TimeSpan.FromSeconds(60), RunCancellationToken);
+                if (attempt >= MaxWatchTransientAttempts)
+                {
+                    Logger.LogWarning(
+                        "Watch request for {Broadcaster} failed transiently after {Attempts} attempt(s) ({Error}); giving up this watch cycle.",
+                        broadcaster.Login, attempt, DescribeWatchException(ex));
+                    throw new TwitchTransientException(
+                        $"Watch request for {broadcaster.Login} failed after {attempt} attempts: {DescribeWatchException(ex)}",
+                        retryAfter: (ex as TwitchTransientException)?.RetryAfter,
+                        inner: ex);
+                }
+
+                var delay = WatchTransientRetryDelays[Math.Min(attempt - 1, WatchTransientRetryDelays.Length - 1)];
+                Logger.LogWarning(
+                    "Watch request for {Broadcaster} failed transiently (attempt {Attempt}/{MaxAttempts}, {Error}); retrying in {DelaySeconds:F0}s.",
+                    broadcaster.Login, attempt, MaxWatchTransientAttempts, DescribeWatchException(ex), delay.TotalSeconds);
+                await Task.Delay(delay, RunCancellationToken);
+            }
+            catch (Exception ex)
+            {
+                BotUser.WatchManager.Close();
+                Logger.LogError("Watch request for {Broadcaster} failed unexpectedly ({ErrorType}).",
+                    broadcaster.Login, ex.GetType().Name);
+                throw;
+            }
+        }
+    }
+
+    private async Task HandleWatchStallResetAsync(User broadcaster, AbstractCampaign campaign, WatchStallCanary canary)
+    {
+        var stallMinutes = (int)Math.Round(canary.StallThreshold.TotalMinutes);
+        Logger.LogWarning(
+            "No drop progress for {Minutes} minute(s) while watching {Broadcaster} ({Campaign}); restarting the watch session.",
+            stallMinutes, broadcaster.Login, campaign.Name);
+        BotUser.WatchManager.Close();
+
+        if (!canary.NotifyOnce())
+        {
+            return;
         }
 
-        BotUser.WatchManager.Close();
+        try
+        {
+            await NotifyError("WATCH STALLED",
+                $"No progress for {stallMinutes} minutes while watching {broadcaster.Login} ({campaign.Name}). Restarting the watch session.");
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning("Failed to send watch stall notification for {Login} ({ErrorType}).",
+                BotUser.Login, ex.GetType().Name);
+        }
     }
 
     private async Task<(AbstractCampaign? campaign, User? broadcaster)> SelectBroadcasterAsync(
@@ -1068,18 +1270,32 @@ public class TwitchBot : BaseBot<TwitchUser>
         {
             RunCancellationToken.ThrowIfCancellationRequested();
 
-            if (campaign.Game is null)
+            if (campaign is null)
             {
-                Logger.LogInformation("Skipping campaign {campaign.Name} because game is null.", campaign.Name);
+                campaigns.Remove(campaign!);
                 continue;
             }
 
-            Logger.LogInformation("Checking {campaignGameDisplayName} ({campaignName})...", campaign.Game.DisplayName,
-                campaign.Name);
+            if (campaign.Game is null)
+            {
+                Logger.LogInformation("Removing campaign {campaignName} because game is null.", campaign.Name);
+                campaigns.Remove(campaign);
+                continue;
+            }
+
+            if (string.IsNullOrWhiteSpace(campaign.Game.Slug))
+            {
+                Logger.LogInformation("Removing campaign {campaignName} because game slug is missing.", campaign.Name);
+                campaigns.Remove(campaign);
+                continue;
+            }
+
+            Logger.LogInformation("Checking {campaignGameDisplayName} ({campaignName})...",
+                campaign.Game.DisplayName ?? campaign.Game.Name, campaign.Name);
 
             if (finishedCampaigns.Contains(campaign))
             {
-                Logger.LogInformation("Campaign {campaign.Name} already completed from local list, skipping",
+                Logger.LogInformation("Campaign {campaignName} already completed from local list, skipping",
                     campaign.Name);
                 campaigns.Remove(campaign);
                 continue;
@@ -1089,14 +1305,28 @@ public class TwitchBot : BaseBot<TwitchUser>
 
             if (tempDropCampaign is not null)
             {
-                campaign.TimeBasedDrops = tempDropCampaign.TimeBasedDrops;
-                campaign.Game = tempDropCampaign.Game;
+                campaign.TimeBasedDrops = tempDropCampaign.TimeBasedDrops ?? new List<TimeBasedDrop>();
+                campaign.Game = tempDropCampaign.Game ?? campaign.Game;
                 campaign.Allow = tempDropCampaign.Allow;
             }
 
-            if (campaign.TimeBasedDrops.Count == 0)
+            if (campaign.Game is null)
             {
-                Logger.LogInformation("No time based drops available for this campaign ({campaign.Name}), skipping",
+                Logger.LogInformation("Removing campaign {campaignName} because game is null.", campaign.Name);
+                campaigns.Remove(campaign);
+                continue;
+            }
+
+            if (string.IsNullOrWhiteSpace(campaign.Game.Slug))
+            {
+                Logger.LogInformation("Removing campaign {campaignName} because game slug is missing.", campaign.Name);
+                campaigns.Remove(campaign);
+                continue;
+            }
+
+            if (campaign.TimeBasedDrops is null || campaign.TimeBasedDrops.Count == 0)
+            {
+                Logger.LogInformation("No time based drops available for this campaign ({campaignName}), skipping",
                     campaign.Name);
                 campaigns.Remove(campaign);
                 continue;
@@ -1107,13 +1337,21 @@ public class TwitchBot : BaseBot<TwitchUser>
                 var isCompleted = await campaign.IsCompleted(inventory, BotUser.TwitchRepository);
                 if (isCompleted)
                 {
-                    Logger.LogInformation("Campaign {campaign.Name} already completed, skipping", campaign.Name);
+                    Logger.LogInformation("Campaign {campaignName} already completed, skipping", campaign.Name);
                     finishedCampaigns.Add(campaign);
                     campaigns.Remove(campaign);
                     continue;
                 }
             }
             catch (OperationCanceledException) when (RunCancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (TwitchAuthExpiredException)
+            {
+                throw;
+            }
+            catch (TwitchTransientException)
             {
                 throw;
             }
@@ -1217,18 +1455,33 @@ public class TwitchBot : BaseBot<TwitchUser>
 
             if (game is null)
             {
-                Logger.LogInformation("No game found for slug {campaign.Game.Slug}.", campaign.Game.Slug);
+                Logger.LogInformation("No game found for slug {slug}; removing campaign {campaignName} from this cycle.",
+                    campaign.Game.Slug, campaign.Name);
+                campaigns.Remove(campaign);
+                continue;
+            }
+
+            var directoryEdges = game.Streams?.Edges;
+            if (directoryEdges is null)
+            {
+                Logger.LogInformation("No streams found for slug {slug}; removing campaign {campaignName} from this cycle.",
+                    campaign.Game.Slug, campaign.Name);
+                campaigns.Remove(campaign);
                 continue;
             }
 
             // Sort the channels by viewers count
-            game.Streams.Edges = game.Streams.Edges.OrderByDescending(x => x.Node.ViewersCount).ToList();
+            directoryEdges = directoryEdges
+                .Where(x => x?.Node is not null)
+                .OrderByDescending(x => x.Node!.ViewersCount)
+                .ToList();
+            game.Streams!.Edges = directoryEdges;
 
             // The directory's DROPS_ENABLED filter is not campaign-specific, so make sure
             // the chosen streamer actually offers this campaign to the account.
             if (campaign is DropCampaign)
             {
-                foreach (var candidate in game.Streams.Edges)
+                foreach (var candidate in directoryEdges)
                 {
                     RunCancellationToken.ThrowIfCancellationRequested();
 
@@ -1260,8 +1513,8 @@ public class TwitchBot : BaseBot<TwitchUser>
                 return (campaign, null);
             }
 
-            var edge = game.Streams.Edges.FirstOrDefault();
-            if (edge != null)
+            var edge = directoryEdges.FirstOrDefault();
+            if (edge?.Node?.Broadcaster is not null)
             {
                 broadcaster = edge.Node.Broadcaster;
             }

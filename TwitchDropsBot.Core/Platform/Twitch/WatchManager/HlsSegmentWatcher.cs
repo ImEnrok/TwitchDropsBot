@@ -8,15 +8,17 @@ namespace TwitchDropsBot.Core.Platform.Twitch.WatchManager;
 /*
  * Since 2026-10-07 Twitch credits Drops progress only while the stream's media segments are being
  * requested, the way a player does; minute-watched events alone no longer count. This polls the
- * stream's HLS playlist every 10 seconds and sends a HEAD request for every segment it has not
+ * stream's HLS playlist every 30 seconds and sends a HEAD request for every segment it has not
  * requested yet, so no audio or video is downloaded.
  * Same approach as rangermix/TwitchDropsMiner#164.
  */
 public sealed class HlsSegmentWatcher : IDisposable
 {
-    private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(10);
-    private static readonly TimeSpan PlaylistTimeout = TimeSpan.FromSeconds(5);
-    private static readonly TimeSpan SegmentTimeout = TimeSpan.FromSeconds(3);
+    // Playlist (15s) + one segment (10s) stays below the 30s poll budget.
+    private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan PollJitterMax = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan PlaylistTimeout = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan SegmentTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan ResolveRetryDelay = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan IdleLimit = TimeSpan.FromMinutes(3);
     private static readonly TimeSpan ReportInterval = TimeSpan.FromMinutes(5);
@@ -105,6 +107,8 @@ public sealed class HlsSegmentWatcher : IDisposable
 
             if (wait > TimeSpan.Zero)
             {
+                wait += TimeSpan.FromMilliseconds(Random.Shared.Next(0, (int)PollJitterMax.TotalMilliseconds + 1));
+
                 try
                 {
                     await Task.Delay(wait, ct);
@@ -142,9 +146,15 @@ public sealed class HlsSegmentWatcher : IDisposable
         }
 
         var segments = ParsePlaylist(playlist, playlistUrl, false);
+        var endList = IsPlaylistEndList(playlist);
 
         if (segments.Count == 0)
         {
+            if (endList)
+            {
+                ForgetPlaylist();
+            }
+
             return false;
         }
 
@@ -190,6 +200,12 @@ public sealed class HlsSegmentWatcher : IDisposable
             }
         }
 
+        if (endList)
+        {
+            // The stream ended its media playlist; resolve a fresh signed URL on the next poll.
+            ForgetPlaylist();
+        }
+
         return succeeded;
     }
 
@@ -225,12 +241,6 @@ public sealed class HlsSegmentWatcher : IDisposable
         timeoutCts.CancelAfter(timeout);
 
         using var request = new HttpRequestMessage(method, url);
-
-        if (method == HttpMethod.Get)
-        {
-            // The CDN drops the connection shortly after serving a playlist anyway.
-            request.Headers.ConnectionClose = true;
-        }
 
         using var response =
             await Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token);
@@ -285,14 +295,44 @@ public sealed class HlsSegmentWatcher : IDisposable
         return pending ? new List<Uri>() : urls;
     }
 
+    public static bool IsPlaylistEndList(string playlist)
+    {
+        if (string.IsNullOrEmpty(playlist))
+        {
+            return false;
+        }
+
+        foreach (var rawLine in playlist.Split('\n'))
+        {
+            if (rawLine.Trim().Equals("#EXT-X-ENDLIST", StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public static bool IsExpiredPlaylistStatus(HttpStatusCode status)
+    {
+        return status is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.NotFound
+            or HttpStatusCode.Gone;
+    }
+
     private void ForgetPlaylistIfExpired(HttpStatusCode status)
     {
         // Signed playlist URLs expire, and a restarted stream gets new ones.
-        if (status is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.NotFound
-            or HttpStatusCode.Gone)
+        if (IsExpiredPlaylistStatus(status))
         {
-            _mediaPlaylist = null;
+            ForgetPlaylist();
         }
+    }
+
+    private void ForgetPlaylist()
+    {
+        _mediaPlaylist = null;
+        // Allow an immediate re-resolve on the next poll; a failed resolve still backs off a minute.
+        _nextResolveAttempt = DateTime.MinValue;
     }
 
     private void Remember(string key)

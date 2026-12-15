@@ -33,7 +33,7 @@ public class WatchBrowser : WatchBrowser<TwitchUser, Game, User>, ITwitchWatchMa
                 {
                     if (tempBroadcaster?.BroadcastSettings?.Game?.Id != game.Id)
                     {
-                        throw new StreamOffline("Wrong game");
+                        throw new WrongCategoryException("Wrong game");
                     }   
                 }
             }

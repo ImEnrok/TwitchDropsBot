@@ -12,6 +12,11 @@ public abstract class BaseBot<TUser> where TUser : BotUser
         "Account token is invalid or expired. Re-authenticate and press Reload.";
 
     private static readonly TimeSpan ErrorNotificationCooldown = TimeSpan.FromMinutes(30);
+    private static readonly TimeSpan ShortSwitchDelayMin = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan ShortSwitchDelayMax = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan TransientDelayMin = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan TransientDelayMax = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan MaxTransientDelay = TimeSpan.FromMinutes(5);
 
     private readonly Dictionary<string, DateTime> _lastErrorNotificationsUtc = new(StringComparer.Ordinal);
     private readonly object _errorNotificationLock = new();
@@ -43,6 +48,27 @@ public abstract class BaseBot<TUser> where TUser : BotUser
 
     protected Task NotifyError(string title, string message, string? image = null)
         => NotificationService.SendErrorNotification(BotUser, title, message, image);
+
+    private static TimeSpan GetShortSwitchDelay()
+    {
+        var seconds = ShortSwitchDelayMin.TotalSeconds +
+                      Random.Shared.NextDouble() * (ShortSwitchDelayMax - ShortSwitchDelayMin).TotalSeconds;
+        return TimeSpan.FromSeconds(seconds);
+    }
+
+    private static TimeSpan GetTransientDelay(TimeSpan? retryAfter)
+    {
+        var seconds = TransientDelayMin.TotalSeconds +
+                      Random.Shared.NextDouble() * (TransientDelayMax - TransientDelayMin).TotalSeconds;
+        var delay = TimeSpan.FromSeconds(seconds);
+
+        if (retryAfter is { } serverDelay && serverDelay > delay)
+        {
+            delay = serverDelay > MaxTransientDelay ? MaxTransientDelay : serverDelay;
+        }
+
+        return delay;
+    }
 
     private bool TryReserveErrorNotification(string message, DateTime utcNow)
     {
@@ -93,15 +119,35 @@ public abstract class BaseBot<TUser> where TUser : BotUser
                 }
                 catch (StreamOffline ex)
                 {
+                    waitingTime = GetShortSwitchDelay();
                     Logger.LogDebug(ex.Message);
-                    Logger.LogDebug($"Waiting {BotSettings.CurrentValue.WaitingSeconds} seconds before trying again.");
-                    waitingTime = TimeSpan.FromSeconds(BotSettings.CurrentValue.WaitingSeconds);
+                    Logger.LogDebug("Waiting {Seconds:F1} seconds before switching...", waitingTime.TotalSeconds);
+                }
+                catch (WrongCategoryException ex)
+                {
+                    waitingTime = GetShortSwitchDelay();
+                    Logger.LogDebug(ex.Message);
+                    Logger.LogDebug("Waiting {Seconds:F1} seconds before switching...", waitingTime.TotalSeconds);
                 }
                 catch (CurrentDropSessionChanged ex)
                 {
+                    waitingTime = GetShortSwitchDelay();
                     Logger.LogDebug(ex.Message);
-                    Logger.LogDebug($"Waiting {BotSettings.CurrentValue.WaitingSeconds} seconds before trying again.");
-                    waitingTime = TimeSpan.FromSeconds(BotSettings.CurrentValue.WaitingSeconds);
+                    Logger.LogDebug("Waiting {Seconds:F1} seconds before switching...", waitingTime.TotalSeconds);
+                }
+                catch (TwitchTransientException ex)
+                {
+                    BotUser.Close();
+                    closedAfterError = true;
+
+                    waitingTime = GetTransientDelay(ex.RetryAfter);
+                    BotUser.LastError = ex.Message;
+                    BotUser.StatusMessage =
+                        $"Twitch is temporarily unavailable: {ex.Message} Retrying in {(int)Math.Ceiling(waitingTime.TotalSeconds)}s.";
+                    BotUser.RetryAtUtc = DateTime.UtcNow + waitingTime;
+                    BotUser.Status = BotStatus.Error;
+                    Logger.LogWarning("Twitch transient error for {Login}: {Message} Retrying in {Seconds:F1}s.",
+                        BotUser.Login, ex.Message, waitingTime.TotalSeconds);
                 }
                 catch (TwitchAuthExpiredException ex)
                 {
