@@ -24,7 +24,25 @@ namespace TwitchDropsBot.Core.Platform.Twitch.Bot;
 
 public class TwitchUser : BotUser
 {
+    private static readonly TimeSpan RunStopTimeout = TimeSpan.FromSeconds(5);
+
+    private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
     private TwitchBot _baseBot;
+    private Task? _runTask;
+
+    private InventoryRefreshResult? _refreshInventoryResult;
+    public InventoryRefreshResult? RefreshInventoryResult
+    {
+        get => _refreshInventoryResult;
+        private set
+        {
+            if (_refreshInventoryResult != value)
+            {
+                _refreshInventoryResult = value;
+                OnPropertyChanged();
+            }
+        }
+    }
 
     public string ClientSecret { get; set; }
     public string UniqueId { get; set; }
@@ -153,10 +171,161 @@ public class TwitchUser : BotUser
 
     public override async Task StartBot()
     {
-        await _baseBot.StartBot();
+        Task runTask;
+
+        await _lifecycleLock.WaitAsync();
+        try
+        {
+            if (_runTask is { IsCompleted: false })
+            {
+                runTask = _runTask;
+            }
+            else
+            {
+                if (CancellationTokenSource is null || CancellationTokenSource.IsCancellationRequested)
+                {
+                    CancellationTokenSource = new CancellationTokenSource();
+                }
+
+                _runTask = RunBotLoopAsync();
+                runTask = _runTask;
+            }
+        }
+        finally
+        {
+            _lifecycleLock.Release();
+        }
+
+        await runTask;
     }
 
-    public Task RefreshInventoryAsync() => _baseBot.RefreshInventoryAsync();
+    /// <summary>
+    /// Stops the current run and starts a fresh one with a new cancellation token.
+    /// Never lets two bot loops run at the same time.
+    /// </summary>
+    public async Task ReloadAsync()
+    {
+        await _lifecycleLock.WaitAsync();
+        try
+        {
+            var previousRun = _runTask;
+            CancelCurrentTokenSource();
+
+            if (previousRun is { IsCompleted: false })
+            {
+                await Task.WhenAny(previousRun, Task.Delay(RunStopTimeout));
+            }
+
+            var freshCts = new CancellationTokenSource();
+            CancellationTokenSource = freshCts;
+
+            ClearCurrentState();
+
+            if (previousRun is { IsCompleted: false })
+            {
+                _runTask = RestartAfterPreviousAsync(previousRun, freshCts);
+            }
+            else
+            {
+                _runTask = RunBotLoopAsync();
+            }
+        }
+        finally
+        {
+            _lifecycleLock.Release();
+        }
+    }
+
+    /// <summary>
+    /// Cancels the current run and waits a bounded amount of time for it to finish.
+    /// </summary>
+    public async Task StopAsync()
+    {
+        await _lifecycleLock.WaitAsync();
+        try
+        {
+            CancelCurrentTokenSource();
+
+            var runTask = _runTask;
+            if (runTask is { IsCompleted: false })
+            {
+                await Task.WhenAny(runTask, Task.Delay(RunStopTimeout));
+            }
+
+            if (_runTask is null || _runTask.IsCompleted)
+            {
+                Status = BotStatus.Idle;
+            }
+        }
+        finally
+        {
+            _lifecycleLock.Release();
+        }
+    }
+
+    private void CancelCurrentTokenSource()
+    {
+        try
+        {
+            CancellationTokenSource?.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Already disposed during shutdown; nothing to cancel.
+        }
+    }
+
+    private void ClearCurrentState()
+    {
+        Status = BotStatus.Idle;
+        StatusMessage = null;
+        LastError = null;
+        RetryAtUtc = null;
+        CurrentCampaign = null;
+        CurrentTimeBasedDrop = null;
+        CurrentBroadcaster = null;
+        CurrentDropCurrentSession = null;
+        CurrentMinutesWatched = null;
+        RequiredMinutesWatched = null;
+    }
+
+    private async Task RunBotLoopAsync()
+    {
+        try
+        {
+            await _baseBot.StartBot();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Twitch bot loop terminated unexpectedly for {Login}", Login);
+        }
+    }
+
+    private async Task RestartAfterPreviousAsync(Task previousRun, CancellationTokenSource freshCts)
+    {
+        try
+        {
+            await previousRun;
+        }
+        catch
+        {
+            // The previous loop logs its own errors.
+        }
+
+        if (freshCts.IsCancellationRequested || !ReferenceEquals(CancellationTokenSource, freshCts))
+        {
+            return;
+        }
+
+        await RunBotLoopAsync();
+    }
+
+    public async Task<InventoryRefreshResult> RefreshInventoryAsync(bool claimRewards = false)
+    {
+        var result = await _baseBot.RefreshInventoryAsync(claimRewards);
+        RefreshInventoryResult = result;
+        return result;
+    }
 
     public override void Close()
     {

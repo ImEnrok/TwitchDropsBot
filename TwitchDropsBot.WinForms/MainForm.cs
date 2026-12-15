@@ -25,9 +25,12 @@ namespace TwitchDropsBot.WinForms
         private ILogger<MainForm> _logger;
         private UserFactory _userFactory;
         private SettingsManager _settingsManager;
+        private readonly List<TwitchUser> _twitchUsers = new();
+        private bool _initializing;
         public MainForm(IOptionsMonitor<BotSettings> botSettings, ILogger<MainForm> logger, UserFactory userFactory, SettingsManager settingsManager)
         {
             InitializeComponent();
+            this.FormClosing += MainForm_FormClosing;
             var uiVersion = TwitchDropsBot.Core.VersionHelper.GetUIVersion(Assembly.GetExecutingAssembly());
             var coreVersion = TwitchDropsBot.Core.VersionHelper.GetCoreVersion();
             this.Text = $"TwitchDropsBot - UI: {uiVersion} | Core: {coreVersion}";
@@ -39,10 +42,18 @@ namespace TwitchDropsBot.WinForms
             _userFactory = userFactory;
             _settingsManager = settingsManager;
 
-            checkBoxFavourite.Checked = _botSettings.CurrentValue.TwitchSettings.OnlyFavouriteGames;
-            checkBoxStartup.Checked = _botSettings.CurrentValue.LaunchOnStartup;
-            checkBoxMinimizeInTray.Checked = _botSettings.CurrentValue.MinimizeInTray;
-            checkBoxConnectedAccounts.Checked = _botSettings.CurrentValue.TwitchSettings.OnlyConnectedAccounts;
+            _initializing = true;
+            try
+            {
+                checkBoxFavourite.Checked = _botSettings.CurrentValue.TwitchSettings.OnlyFavouriteGames;
+                checkBoxStartup.Checked = _botSettings.CurrentValue.LaunchOnStartup;
+                checkBoxMinimizeInTray.Checked = _botSettings.CurrentValue.MinimizeInTray;
+                checkBoxConnectedAccounts.Checked = _botSettings.CurrentValue.TwitchSettings.OnlyConnectedAccounts;
+            }
+            finally
+            {
+                _initializing = false;
+            }
 
             while (_botSettings.CurrentValue.TwitchSettings.TwitchUsers.Count == 0)
             {
@@ -67,7 +78,8 @@ namespace TwitchDropsBot.WinForms
                 } 
                 
                 var twitchUser = _userFactory.CreateTwitchUser(userSettings, true);
-                twitchUser.StartBot();
+                _twitchUsers.Add(twitchUser);
+                _ = twitchUser.StartBot();
 
                 tabControl1.TabPages.Add(CreateTabPage(twitchUser));
 
@@ -154,8 +166,28 @@ namespace TwitchDropsBot.WinForms
             return userTab.TabPage;
         }
 
+        private void MainForm_FormClosing(object? sender, FormClosingEventArgs e)
+        {
+            foreach (var twitchUser in _twitchUsers)
+            {
+                try
+                {
+                    twitchUser.RequestStop();
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "Error stopping bot for {Login}", twitchUser.Login);
+                }
+            }
+        }
+
         private void checkBoxStartup_CheckedChanged(object sender, EventArgs e)
         {
+            if (_initializing)
+            {
+                return;
+            }
+
             var new_botSettings = _settingsManager.Read();
             
             new_botSettings.LaunchOnStartup = checkBoxStartup.Checked;
@@ -181,6 +213,11 @@ namespace TwitchDropsBot.WinForms
 
         private void checkBoxFavourite_CheckedChanged(object sender, EventArgs e)
         {
+            if (_initializing)
+            {
+                return;
+            }
+
             var new_botSettings = _settingsManager.Read();
 
             new_botSettings.TwitchSettings.OnlyFavouriteGames = checkBoxFavourite.Checked;
@@ -290,7 +327,8 @@ namespace TwitchDropsBot.WinForms
             // Create a bot for the new user
             var userSettings = _botSettings.CurrentValue.TwitchSettings.TwitchUsers.Last();
             var twitchUser = _userFactory.CreateTwitchUser(userSettings, true);
-            twitchUser.StartBot();
+            _twitchUsers.Add(twitchUser);
+            _ = twitchUser.StartBot();
             
             tabControl1.TabPages.Add(CreateTabPage(twitchUser));
         }
@@ -302,6 +340,11 @@ namespace TwitchDropsBot.WinForms
 
         private void CheckBoxMinimizeInTrayCheckedChanged(object sender, EventArgs e)
         {
+            if (_initializing)
+            {
+                return;
+            }
+
             var new_botSettings = _settingsManager.Read();
             new_botSettings.MinimizeInTray = checkBoxMinimizeInTray.Checked;
             _settingsManager.Save(new_botSettings);
@@ -309,10 +352,14 @@ namespace TwitchDropsBot.WinForms
 
         private void checkBoxConnectedAccounts_CheckedChanged(object sender, EventArgs e)
         {
-            var new_botSettings = _settingsManager.Read();
-            _botSettings.CurrentValue.TwitchSettings.OnlyConnectedAccounts = checkBoxConnectedAccounts.Checked;
-            _settingsManager.Save(new_botSettings);
+            if (_initializing)
+            {
+                return;
+            }
 
+            var new_botSettings = _settingsManager.Read();
+            new_botSettings.TwitchSettings.OnlyConnectedAccounts = checkBoxConnectedAccounts.Checked;
+            _settingsManager.Save(new_botSettings);
         }
     }
 }

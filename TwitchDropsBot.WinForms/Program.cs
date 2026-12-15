@@ -44,9 +44,18 @@ namespace TwitchDropsBot.WinForms
 
             var services = new ServiceCollection();
 
+            var logDirectory = Path.Combine(AppContext.BaseDirectory, "logs");
+            Directory.CreateDirectory(logDirectory);
+            var systemLogPath = Path.Combine(AppContext.BaseDirectory, "logs", "system-log.log");
+
             Log.Logger = new LoggerConfiguration()
                 .ReadFrom.Configuration(configuration)
-                .WriteTo.File($"logs/system-log.log")
+                .WriteTo.File(
+                    systemLogPath,
+                    rollingInterval: RollingInterval.Day,
+                    fileSizeLimitBytes: 10L * 1024 * 1024,
+                    rollOnFileSizeLimit: true,
+                    retainedFileCountLimit: 14)
                 .CreateLogger();
 
             services.AddLogging(loggingBuilder =>
@@ -68,30 +77,45 @@ namespace TwitchDropsBot.WinForms
             var settingsManager = new SettingsManager(configFilePath);
             services.AddSingleton(settingsManager);
 
-            var provider = services.BuildServiceProvider();
+            using var provider = services.BuildServiceProvider();
             
             // To customize application configuration such as set high DPI settings or default font,
             // see https://aka.ms/applicationconfiguration.
             ApplicationConfiguration.Initialize();
 
-#if RELEASE
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+            Application.ThreadException += (_, e) =>
+            {
+                Log.Error(e.Exception, "Unhandled exception on the UI thread");
+            };
+            TaskScheduler.UnobservedTaskException += (_, e) =>
+            {
+                Log.Error(e.Exception, "Unobserved task exception");
+                e.SetObserved();
+            };
+
             try
             {
-
-                Application.Run(provider.GetRequiredService<MainForm>());
-            }
-            catch (Exception e)
-            {
-                var logger = provider.GetRequiredService<ILogger<MainForm>>();
-                logger.LogError(e, e.Message);
-                Environment.Exit(1);
-            }
+#if RELEASE
+                try
+                {
+                    Application.Run(provider.GetRequiredService<MainForm>());
+                }
+                catch (Exception e)
+                {
+                    var logger = provider.GetRequiredService<ILogger<MainForm>>();
+                    logger.LogError(e, e.Message);
+                    Log.CloseAndFlush();
+                    Environment.Exit(1);
+                }
 #else
-
-            Application.Run(provider.GetRequiredService<MainForm>());
-
+                Application.Run(provider.GetRequiredService<MainForm>());
 #endif
-
+            }
+            finally
+            {
+                Log.CloseAndFlush();
+            }
         }
     }
 }

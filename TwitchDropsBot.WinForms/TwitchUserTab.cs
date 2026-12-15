@@ -76,54 +76,124 @@ namespace TwitchDropsBot.WinForms
 
         private async void TwitchUser_PropertyChanged(object sender, PropertyChangedEventArgs e)
         {
-            if (e.PropertyName == nameof(TwitchUser.Status))
+            try
             {
-                await UpdateUI(twitchUser.Status);
-            }
-
-            if (e.PropertyName == nameof(TwitchUser.CurrentDropCurrentSession))
-            {
-                UpdateProgress();
-            }
-
-            if (e.PropertyName == nameof(TwitchUser.Inventory))
-            {
-                if (twitchUser?.Inventory != null)
+                if (e.PropertyName == nameof(TwitchUser.Status))
                 {
-                    try
-                    {
-                        await LoadInventoryAsync();
-                    }
-                    catch (Exception ex)
-                    {
-                        // twitchUser.Logger.Error(ex);
-                        TryAppendLog(ex.Message);
-                    }
-
+                    await UpdateUI(twitchUser.Status);
                 }
+
+                if (e.PropertyName == nameof(TwitchUser.CurrentDropCurrentSession) ||
+                    e.PropertyName == nameof(TwitchUser.CurrentMinutesWatched) ||
+                    e.PropertyName == nameof(TwitchUser.RequiredMinutesWatched))
+                {
+                    UpdateProgress();
+                }
+
+                if (e.PropertyName == nameof(TwitchUser.CurrentCampaign) ||
+                    e.PropertyName == nameof(TwitchUser.CurrentTimeBasedDrop))
+                {
+                    await UpdateUI(twitchUser.Status);
+                }
+
+                if (e.PropertyName == nameof(TwitchUser.StatusMessage))
+                {
+                    RunOnUiThreadSafe(() => currentTabPage.ToolTipText = twitchUser.StatusMessage ?? string.Empty);
+                    await UpdateUI(twitchUser.Status);
+                }
+
+                if (e.PropertyName == nameof(TwitchUser.Inventory))
+                {
+                    if (twitchUser?.Inventory != null)
+                    {
+                        try
+                        {
+                            await LoadInventoryAsync();
+                        }
+                        catch (Exception ex)
+                        {
+                            // twitchUser.Logger.Error(ex);
+                            TryAppendLog(ex.Message);
+                        }
+
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                TryAppendLog(ex.Message);
             }
         }
 
-        public async Task UpdateUI(BotStatus status)
+        private void RunOnUiThreadSafe(Action action)
         {
-
-            switch (twitchUser.Status)
+            // Use a control that is actually hosted in the tab page as the marshalling anchor:
+            // the TwitchUserTab UserControl itself is never added to a parent form.
+            var anchor = labelGame;
+            if (anchor.IsDisposed || anchor.Disposing)
             {
-                case BotStatus.Idle:
-                case BotStatus.Seeking:
-                    // reset every label
-                    labelGame.Invoke((System.Windows.Forms.MethodInvoker)(() => labelGame.Text = $"Game : N/A"));
-                    labelDrop.Invoke((System.Windows.Forms.MethodInvoker)(() => labelDrop.Text = $"Drop : N/A"));
-                    labelDrop.Invoke((System.Windows.Forms.MethodInvoker)(() => labelPercentage.Text = $"-%"));
-                    labelMinRemaining.Invoke((System.Windows.Forms.MethodInvoker)(() => labelMinRemaining.Text = $"Minutes remaining : -"));
-                    progressBar.Invoke((System.Windows.Forms.MethodInvoker)(() => progressBar.Value = 0));
-
-                    break;
-                default:
-                    labelGame.Invoke((System.Windows.Forms.MethodInvoker)(() => labelGame.Text = $"Game : {twitchUser.CurrentCampaign?.Game.DisplayName}"));
-                    labelDrop.Invoke((System.Windows.Forms.MethodInvoker)(() => labelDrop.Text = $"Drop : {twitchUser.CurrentTimeBasedDrop?.Name}"));
-                    break;
+                return;
             }
+
+            try
+            {
+                if (anchor.InvokeRequired)
+                {
+                    if (!anchor.IsHandleCreated)
+                    {
+                        return;
+                    }
+
+                    anchor.BeginInvoke(action);
+                }
+                else
+                {
+                    action();
+                }
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            catch (InvalidOperationException)
+            {
+            }
+            catch (InvalidAsynchronousStateException)
+            {
+            }
+        }
+
+        public Task UpdateUI(BotStatus status)
+        {
+            RunOnUiThreadSafe(() =>
+            {
+                switch (status)
+                {
+                    case BotStatus.Idle:
+                    case BotStatus.Seeking:
+                        // reset every label
+                        labelGame.Text = "Game : N/A";
+                        labelDrop.Text = "Drop : N/A";
+                        ResetProgressDisplay();
+                        break;
+                    default:
+                        var gameName = twitchUser.CurrentCampaign?.Game?.DisplayName
+                                       ?? twitchUser.CurrentCampaign?.Game?.Name
+                                       ?? "N/A";
+                        labelGame.Text = $"Game : {gameName}";
+                        labelDrop.Text = $"Drop : {twitchUser.CurrentTimeBasedDrop?.Name ?? "N/A"}";
+                        break;
+                }
+            });
+
+            UpdateProgress();
+            return Task.CompletedTask;
+        }
+
+        private void ResetProgressDisplay()
+        {
+            progressBar.Value = 0;
+            labelPercentage.Text = "N/A";
+            labelMinRemaining.Text = "Minutes remaining : N/A";
         }
 
         private void AppendLog(string message)
@@ -143,23 +213,40 @@ namespace TwitchDropsBot.WinForms
 
         private void UpdateProgress()
         {
-            if (twitchUser.CurrentDropCurrentSession != null &&
-                twitchUser.CurrentDropCurrentSession.RequiredMinutesWatched > 0)
+            RunOnUiThreadSafe(() =>
             {
-                var percentage = (int)((twitchUser.CurrentDropCurrentSession.CurrentMinutesWatched /
-                                        (double)twitchUser.CurrentDropCurrentSession
-                                            .RequiredMinutesWatched) * 100);
-
-                if (percentage > 100) // for some reason it gave me 101 sometimes
+                if (twitchUser.Status is BotStatus.Idle or BotStatus.Seeking)
                 {
-                    percentage = 100;
+                    ResetProgressDisplay();
+                    return;
                 }
 
-                progressBar.Invoke((System.Windows.Forms.MethodInvoker)(() => progressBar.Value = percentage));
-                labelPercentage.Invoke((System.Windows.Forms.MethodInvoker)(() => labelPercentage.Text = $"{percentage}%"));
-                labelMinRemaining.Invoke((System.Windows.Forms.MethodInvoker)(() => labelMinRemaining.Text =
-                                           $"Minutes remaining : {twitchUser.CurrentDropCurrentSession.RequiredMinutesWatched - twitchUser.CurrentDropCurrentSession.CurrentMinutesWatched}"));
-            }
+                int? currentMinutes = twitchUser.CurrentMinutesWatched;
+                int? requiredMinutes = twitchUser.RequiredMinutesWatched;
+
+                if ((currentMinutes is null || requiredMinutes is null) &&
+                    twitchUser.CurrentDropCurrentSession is { } session)
+                {
+                    currentMinutes ??= session.CurrentMinutesWatched;
+                    requiredMinutes ??= session.RequiredMinutesWatched;
+                }
+
+                if (currentMinutes is null || requiredMinutes is null || requiredMinutes.Value <= 0)
+                {
+                    ResetProgressDisplay();
+                    return;
+                }
+
+                var percentage = (int)Math.Clamp(
+                    currentMinutes.Value / (double)requiredMinutes.Value * 100,
+                    0,
+                    100);
+                var remainingMinutes = Math.Max(0, requiredMinutes.Value - currentMinutes.Value);
+
+                progressBar.Value = percentage;
+                labelPercentage.Text = $"{percentage}%";
+                labelMinRemaining.Text = $"Minutes remaining : {remainingMinutes}";
+            });
         }
 
         private void InitializeListView()
@@ -306,7 +393,11 @@ namespace TwitchDropsBot.WinForms
             try
             {
                 var inventoryBeforeRefresh = twitchUser.Inventory;
-                await twitchUser.RefreshInventoryAsync();
+                var result = await twitchUser.RefreshInventoryAsync();
+                if (result is { Success: false })
+                {
+                    TryAppendLog($"Inventory refresh failed: {result.ErrorMessage ?? "Unknown error"}");
+                }
 
                 // The setter raises PropertyChanged when a new snapshot arrives, which
                 // already triggers LoadInventoryAsync. Only refresh the tree here when
@@ -804,15 +895,17 @@ namespace TwitchDropsBot.WinForms
             }
         }
 
-        private void ReloadButton_Click(object sender, EventArgs e)
+        private async void ReloadButton_Click(object sender, EventArgs e)
         {
-            if (twitchUser.CancellationTokenSource != null &&
-                !twitchUser.CancellationTokenSource.IsCancellationRequested)
+            try
             {
-                // twitchUser.Logger.Info("Reload requested");
-                AppendLog("Reload requested");
-
-                twitchUser.CancellationTokenSource?.Cancel();
+                TryAppendLog("Reload requested");
+                await twitchUser.ReloadAsync();
+                TryAppendLog("Reload completed");
+            }
+            catch (Exception ex)
+            {
+                TryAppendLog($"Reload failed: {ex.Message}");
             }
         }
     }

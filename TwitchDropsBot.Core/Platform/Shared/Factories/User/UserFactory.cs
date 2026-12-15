@@ -24,9 +24,20 @@ public class UserFactory
 
     private Microsoft.Extensions.Logging.ILogger CreateLogger(string platform, BaseUserSettings settings, UISink? uiSink = null)
     {
+        var logDirectory = Path.Combine(AppContext.BaseDirectory, "logs");
+        Directory.CreateDirectory(logDirectory);
+
+        var safeLogin = SanitizeFileName(settings.Login);
+        var logFilePath = Path.Combine(logDirectory, $"logs-{platform}-{safeLogin}.log");
+
         var serilogLogger = new LoggerConfiguration()
             .ReadFrom.Configuration(_serviceProvider.GetRequiredService<IConfiguration>())
-            .WriteTo.File($"logs/logs-{platform}-{settings.Login}.log")
+            .WriteTo.File(
+                logFilePath,
+                rollingInterval: RollingInterval.Day,
+                fileSizeLimitBytes: 10L * 1024 * 1024,
+                rollOnFileSizeLimit: true,
+                retainedFileCountLimit: 14)
             .Enrich.WithProperty("User", settings.Login)
             .Enrich.WithProperty("UserType", platform);
 
@@ -44,6 +55,30 @@ public class UserFactory
         });
         
         return loggerFactory.CreateLogger($"{platform}-{settings.Login}");
+    }
+
+    internal static string SanitizeFileName(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return "unknown";
+        }
+
+        var invalidChars = Path.GetInvalidFileNameChars();
+        var builder = new System.Text.StringBuilder(value.Length);
+
+        foreach (var character in value)
+        {
+            builder.Append(Array.IndexOf(invalidChars, character) >= 0 ? '_' : character);
+        }
+
+        var sanitized = builder.ToString().Trim();
+        if (string.IsNullOrEmpty(sanitized) || sanitized is "." or "..")
+        {
+            return "unknown";
+        }
+
+        return sanitized;
     }
 
     public TwitchUser CreateTwitchUser(TwitchUserSettings settings, bool addSink = false)

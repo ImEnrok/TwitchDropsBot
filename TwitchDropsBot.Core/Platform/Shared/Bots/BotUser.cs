@@ -45,6 +45,48 @@ public abstract class BotUser : INotifyPropertyChanged
         }
     }
 
+    private string? _statusMessage;
+    public string? StatusMessage
+    {
+        get => _statusMessage;
+        set
+        {
+            if (_statusMessage != value)
+            {
+                _statusMessage = value;
+                OnPropertyChanged();
+            }
+        }
+    }
+
+    private string? _lastError;
+    public string? LastError
+    {
+        get => _lastError;
+        set
+        {
+            if (_lastError != value)
+            {
+                _lastError = value;
+                OnPropertyChanged();
+            }
+        }
+    }
+
+    private DateTime? _retryAtUtc;
+    public DateTime? RetryAtUtc
+    {
+        get => _retryAtUtc;
+        set
+        {
+            if (_retryAtUtc != value)
+            {
+                _retryAtUtc = value;
+                OnPropertyChanged();
+            }
+        }
+    }
+
     public ILogger Logger { get; }
     
     public CancellationTokenSource CancellationTokenSource { get; set; }
@@ -74,6 +116,7 @@ public abstract class BotUser : INotifyPropertyChanged
 
         Status = BotStatus.Idle;
         OnlyFavouriteGames = BotSettings.CurrentValue.TwitchSettings.OnlyFavouriteGames;
+        CancellationTokenSource = new CancellationTokenSource();
         
         Logger = logger;
 
@@ -108,6 +151,21 @@ public abstract class BotUser : INotifyPropertyChanged
         }
     }
     
+    /// <summary>
+    /// Requests cancellation of the current bot run without throwing if the token source was already disposed.
+    /// </summary>
+    public void RequestStop()
+    {
+        try
+        {
+            CancellationTokenSource?.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // The token source was already disposed during shutdown; there is nothing left to cancel.
+        }
+    }
+
     public abstract Task StartBot();
 
     public abstract void Close();

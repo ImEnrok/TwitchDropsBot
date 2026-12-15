@@ -2,6 +2,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using TwitchDropsBot.Core.Platform.Shared.Bots;
 using TwitchDropsBot.Core.Platform.Shared.Exceptions;
+using TwitchDropsBot.Core.Platform.Shared.Helpers;
 using TwitchDropsBot.Core.Platform.Shared.Services;
 using TwitchDropsBot.Core.Platform.Shared.Settings;
 using TwitchDropsBot.Core.Platform.Twitch.Models;
@@ -78,7 +79,11 @@ public class TwitchBot : BaseBot<TwitchUser>
         if (inventory?.DropCampaignsInProgress is { Count: > 0 })
         {
             var existingCampaignIds = new HashSet<string>(thingsToWatch.Select(c => c.Id));
-            var favouriteGamesSet = BotUser.FavouriteGames.Select(game => game.ToLower()).ToHashSet();
+            var favouriteGamesSet = new HashSet<string>(
+                BotUser.FavouriteGames
+                    .Where(game => !string.IsNullOrWhiteSpace(game))
+                    .Select(game => game.Trim()),
+                StringComparer.OrdinalIgnoreCase);
 
             foreach (var inProgressCampaign in inventory.DropCampaignsInProgress)
             {
@@ -90,15 +95,33 @@ public class TwitchBot : BaseBot<TwitchUser>
                 if (inProgressCampaign.Game is not null)
                 {
                     var gameName = (inProgressCampaign.Game.DisplayName ?? inProgressCampaign.Game.Name ?? string.Empty)
-                        .ToLower();
+                        .Trim();
                     if (favouriteGamesSet.Contains(gameName) ||
-                        favouriteGamesSet.Contains((inProgressCampaign.Game.Slug ?? string.Empty).ToLower()))
+                        favouriteGamesSet.Contains((inProgressCampaign.Game.Slug ?? string.Empty).Trim()))
                     {
                         inProgressCampaign.Game.IsFavorite = true;
                     }
                 }
 
                 thingsToWatch.Add(inProgressCampaign);
+            }
+        }
+
+        // Campaigns without game information cannot be matched or watched safely.
+        var nullGameCampaigns = thingsToWatch.RemoveAll(campaign => campaign is null || campaign.Game is null);
+        if (nullGameCampaigns > 0)
+        {
+            Logger.LogInformation("Removing {count} campaign(s) with no game information...", nullGameCampaigns);
+        }
+
+        // Skip campaigns for games the user asked to avoid.
+        if (BotUser.AvoidGames is { Count: > 0 } avoidGames)
+        {
+            var avoidedCampaigns = thingsToWatch.RemoveAll(campaign =>
+                GameFilter.Matches(campaign?.Game, avoidGames));
+            if (avoidedCampaigns > 0)
+            {
+                Logger.LogInformation("Removing {count} campaign(s) matching avoided games...", avoidedCampaigns);
             }
         }
 
@@ -146,7 +169,7 @@ public class TwitchBot : BaseBot<TwitchUser>
         // Assuming you have a list of favorite game names
         var favoriteGameNames = _gamesToCheck;
 
-        var favouriteCampaigns = thingsToWatch.Where(x => x.Game.IsFavorite).ToList();
+        var favouriteCampaigns = thingsToWatch.Where(x => x.Game?.IsFavorite == true).ToList();
         thingsToWatch.RemoveAll(x => favouriteCampaigns.Contains(x));
 
         // Re order favouriteCampaigns to match the config file order
@@ -340,7 +363,7 @@ public class TwitchBot : BaseBot<TwitchUser>
         Logger.LogDebug("Loop ended");
     }
 
-    public async Task RefreshInventoryAsync(bool claimRewards = false)
+    public async Task<InventoryRefreshResult> RefreshInventoryAsync(bool claimRewards = false)
     {
         var refreshLock = claimRewards ? _inventoryClaimLock : _inventorySnapshotLock;
 
@@ -351,7 +374,7 @@ public class TwitchBot : BaseBot<TwitchUser>
             if (inventory is null)
             {
                 Logger.LogWarning("Inventory refresh returned null for {login}", BotUser.Login);
-                return;
+                return InventoryRefreshResult.Failed("Inventory refresh returned no data");
             }
 
             if (claimRewards)
@@ -365,10 +388,12 @@ public class TwitchBot : BaseBot<TwitchUser>
                 inventory.DropCampaignsInProgress?.Count ?? 0,
                 inventory.DropCampaignsInProgress?.Where(c => c is not null).Sum(c => c.TimeBasedDrops?.Count ?? 0) ?? 0,
                 inventory.EarnedDropRewards?.Edges?.Count ?? 0);
+            return InventoryRefreshResult.Ok();
         }
         catch (Exception ex)
         {
             Logger.LogError(ex, "Failed to refresh inventory");
+            return InventoryRefreshResult.Failed(ex.Message);
         }
         finally
         {
@@ -455,7 +480,7 @@ public class TwitchBot : BaseBot<TwitchUser>
 
                     // Watched this channel, but Twitch hasn't registered the campaign yet РІР‚вЂќ
                     // it should show up in the Inventory within a few minutes.
-                    _seedFailures[gameName.ToLower()] = DateTime.UtcNow;
+                    _seedFailures[gameName.Trim()] = DateTime.UtcNow;
                     return null;
                 }
                 catch (StreamOffline)
@@ -495,8 +520,8 @@ public class TwitchBot : BaseBot<TwitchUser>
         return null;
     }
 
-    private readonly Dictionary<string, DateTime> _discoveryGameChecks = new();
-    private readonly Dictionary<string, DateTime> _seedFailures = new();
+    private readonly Dictionary<string, DateTime> _discoveryGameChecks = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, DateTime> _seedFailures = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, DateTime> _campaignStartFailures = new();
 
     // Proactively look for new campaigns of favourite games that are not in the current
@@ -506,12 +531,12 @@ public class TwitchBot : BaseBot<TwitchUser>
     {
         var coveredGames = thingsToWatch
             .Where(campaign => campaign.Game is not null)
-            .Select(campaign => (campaign.Game!.DisplayName ?? campaign.Game!.Name ?? string.Empty).ToLower())
-            .ToHashSet();
+            .Select(campaign => (campaign.Game!.DisplayName ?? campaign.Game!.Name ?? string.Empty).Trim())
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         var missingGames = _gamesToCheck
-            .Where(gameName => !coveredGames.Contains(gameName.ToLower()))
-            .OrderBy(gameName => _discoveryGameChecks.TryGetValue(gameName.ToLower(), out var lastCheck)
+            .Where(gameName => !coveredGames.Contains(gameName.Trim()))
+            .OrderBy(gameName => _discoveryGameChecks.TryGetValue(gameName.Trim(), out var lastCheck)
                 ? lastCheck
                 : DateTime.MinValue)
             .ToList();
@@ -520,7 +545,7 @@ public class TwitchBot : BaseBot<TwitchUser>
 
         foreach (var gameName in missingGames)
         {
-            var gameKey = gameName.ToLower();
+            var gameKey = gameName.Trim();
 
             if (_discoveryGameChecks.TryGetValue(gameKey, out var lastCheck) &&
                 (DateTime.UtcNow - lastCheck).TotalMinutes < 15)
@@ -748,7 +773,7 @@ public class TwitchBot : BaseBot<TwitchUser>
             {
                 BotUser.WatchManager.Close();
                 await BotUser.WatchManager.WatchStreamAsync(broadcaster, campaign.Game);
-                await Task.Delay(TimeSpan.FromSeconds(20), BotUser.CancellationTokenSource?.Token ?? System.Threading.CancellationToken.None);
+                await Task.Delay(TimeSpan.FromSeconds(20), RunCancellationToken);
 
                 var newDropCurrentSession =
                     await BotUser.TwitchRepository.FetchCurrentSessionContextAsync(broadcaster);
@@ -795,7 +820,7 @@ public class TwitchBot : BaseBot<TwitchUser>
             Logger.LogInformation(
                 $"Waiting 20 seconds... {minuteWatched}/{requiredMinutesToWatch} minutes watched.");
 
-            await Task.Delay(TimeSpan.FromSeconds(20), BotUser.CancellationTokenSource?.Token ?? System.Threading.CancellationToken.None);
+            await Task.Delay(TimeSpan.FromSeconds(20), RunCancellationToken);
         }
 
         BotUser.WatchManager.Close();
@@ -880,7 +905,7 @@ public class TwitchBot : BaseBot<TwitchUser>
             {
                 BotUser.WatchManager.Close();
                 await BotUser.WatchManager.WatchStreamAsync(broadcaster, campaign.Game);
-                await Task.Delay(TimeSpan.FromSeconds(20), BotUser.CancellationTokenSource?.Token ?? System.Threading.CancellationToken.None);
+                await Task.Delay(TimeSpan.FromSeconds(20), RunCancellationToken);
 
                 var newDropCurrentSession = await CheckDropProgress(broadcaster, campaign);
 
@@ -948,7 +973,7 @@ public class TwitchBot : BaseBot<TwitchUser>
                 );
             }
 
-            await Task.Delay(TimeSpan.FromSeconds(60), BotUser.CancellationTokenSource?.Token ?? System.Threading.CancellationToken.None);
+            await Task.Delay(TimeSpan.FromSeconds(60), RunCancellationToken);
         }
 
         BotUser.WatchManager.Close();

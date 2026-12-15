@@ -1,5 +1,4 @@
-﻿using Discord;
-using Microsoft.Extensions.Logging;
+﻿using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using TwitchDropsBot.Core.Platform.Shared.Exceptions;
 using TwitchDropsBot.Core.Platform.Shared.Services;
@@ -9,10 +8,25 @@ namespace TwitchDropsBot.Core.Platform.Shared.Bots;
 
 public abstract class BaseBot<TUser> where TUser : BotUser
 {
+    private const string AuthRequiredStatusMessage =
+        "Account token is invalid or expired. Re-authenticate and press Reload.";
+
+    private static readonly TimeSpan ErrorNotificationCooldown = TimeSpan.FromMinutes(30);
+
+    private readonly Dictionary<string, DateTime> _lastErrorNotificationsUtc = new(StringComparer.Ordinal);
+    private readonly object _errorNotificationLock = new();
+
     public TUser BotUser;
     public IOptionsMonitor<BotSettings> BotSettings;
     protected ILogger Logger;
     protected readonly NotificationService NotificationService;
+
+    /// <summary>
+    /// Cancellation token captured when the current run started. Derived bots should use this
+    /// instead of reading <see cref="BotUser.CancellationTokenSource"/> on every loop iteration,
+    /// so an old run keeps observing its own (cancelled) token while a reload prepares a new one.
+    /// </summary>
+    protected CancellationToken RunCancellationToken { get; private set; } = CancellationToken.None;
 
     public BaseBot(TUser user, ILogger logger, NotificationService notificationService, IOptionsMonitor<BotSettings> botSettings)
     {
@@ -30,61 +44,144 @@ public abstract class BaseBot<TUser> where TUser : BotUser
     protected Task NotifyError(string title, string message, string? image = null)
         => NotificationService.SendErrorNotification(BotUser, title, message, image);
 
+    private bool TryReserveErrorNotification(string message, DateTime utcNow)
+    {
+        lock (_errorNotificationLock)
+        {
+            foreach (var expired in _lastErrorNotificationsUtc
+                         .Where(pair => utcNow - pair.Value >= ErrorNotificationCooldown)
+                         .Select(pair => pair.Key)
+                         .ToList())
+            {
+                _lastErrorNotificationsUtc.Remove(expired);
+            }
+
+            if (_lastErrorNotificationsUtc.TryGetValue(message, out var lastSentUtc) &&
+                utcNow - lastSentUtc < ErrorNotificationCooldown)
+            {
+                return false;
+            }
+
+            _lastErrorNotificationsUtc[message] = utcNow;
+            return true;
+        }
+    }
+
     public async Task StartBot()
     {
+        var token = BotUser.CancellationTokenSource?.Token ?? CancellationToken.None;
+        RunCancellationToken = token;
         TimeSpan waitingTime = TimeSpan.FromSeconds(BotSettings.CurrentValue.WaitingSeconds);
-        
-        while(true)
+        var authNotificationSent = false;
+
+        try
         {
-            try
+            while (!token.IsCancellationRequested)
             {
-                await StartAsync();
-                waitingTime = TimeSpan.FromSeconds(20);
-            }
-            catch (NoBroadcasterOrNoCampaignLeft ex)
-            {
-                Logger.LogDebug(ex.Message);
-                Logger.LogDebug($"Waiting {BotSettings.CurrentValue.WaitingSeconds} seconds before trying again.");
-                waitingTime = TimeSpan.FromSeconds(BotSettings.CurrentValue.WaitingSeconds);
-            }
-            catch (StreamOffline ex)
-            {
-                Logger.LogDebug(ex.Message);
-                Logger.LogDebug($"Waiting {BotSettings.CurrentValue.WaitingSeconds} seconds before trying again.");
-                waitingTime = TimeSpan.FromSeconds(BotSettings.CurrentValue.WaitingSeconds);
-            }
-            catch (CurrentDropSessionChanged ex)
-            {
-                Logger.LogDebug(ex.Message);
-                Logger.LogDebug($"Waiting {BotSettings.CurrentValue.WaitingSeconds} seconds before trying again.");
-                waitingTime = TimeSpan.FromSeconds(BotSettings.CurrentValue.WaitingSeconds);
-            }
-            catch (OperationCanceledException ex)
-            {
-                Logger.LogDebug(ex.Message);
-                waitingTime = TimeSpan.FromSeconds(10);
-            }
-            catch (System.Exception ex)
-            {
-                Logger.LogError(ex, ex.Message);
-        
-                if (!string.IsNullOrEmpty(BotSettings.CurrentValue.WebhookURL))
+                var closedAfterError = false;
+
+                try
                 {
-                    await BotUser.SendWebhookAsync(new List<Embed>
-                    {
-                        new EmbedBuilder()
-                            .WithTitle($"ERROR : {BotUser.Login} - {DateTime.Now}")
-                            .WithDescription($"```\n{ex}\n```")
-                            .WithColor(Discord.Color.Red)
-                            .Build()
-                    });
+                    await StartAsync();
+                    waitingTime = TimeSpan.FromSeconds(20);
                 }
-        
-                waitingTime = TimeSpan.FromSeconds(BotSettings.CurrentValue.WaitingSeconds);
+                catch (NoBroadcasterOrNoCampaignLeft ex)
+                {
+                    Logger.LogDebug(ex.Message);
+                    Logger.LogDebug($"Waiting {BotSettings.CurrentValue.WaitingSeconds} seconds before trying again.");
+                    waitingTime = TimeSpan.FromSeconds(BotSettings.CurrentValue.WaitingSeconds);
+                }
+                catch (StreamOffline ex)
+                {
+                    Logger.LogDebug(ex.Message);
+                    Logger.LogDebug($"Waiting {BotSettings.CurrentValue.WaitingSeconds} seconds before trying again.");
+                    waitingTime = TimeSpan.FromSeconds(BotSettings.CurrentValue.WaitingSeconds);
+                }
+                catch (CurrentDropSessionChanged ex)
+                {
+                    Logger.LogDebug(ex.Message);
+                    Logger.LogDebug($"Waiting {BotSettings.CurrentValue.WaitingSeconds} seconds before trying again.");
+                    waitingTime = TimeSpan.FromSeconds(BotSettings.CurrentValue.WaitingSeconds);
+                }
+                catch (TwitchAuthExpiredException ex)
+                {
+                    Logger.LogError(ex, "Twitch authentication failed for {Login}", BotUser.Login);
+
+                    BotUser.LastError = ex.Message;
+                    BotUser.RetryAtUtc = null;
+                    BotUser.StatusMessage = AuthRequiredStatusMessage;
+                    BotUser.Status = BotStatus.AuthRequired;
+
+                    if (!authNotificationSent)
+                    {
+                        authNotificationSent = true;
+
+                        if (BotSettings.CurrentValue.NotifyOnAuth)
+                        {
+                            try
+                            {
+                                await NotifyError("AUTH REQUIRED", AuthRequiredStatusMessage);
+                            }
+                            catch (Exception notifyEx)
+                            {
+                                Logger.LogWarning(notifyEx,
+                                    "Failed to send authentication notification for {Login}", BotUser.Login);
+                            }
+                        }
+                    }
+
+                    return;
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested)
+                {
+                    Logger.LogDebug("Bot loop cancelled for {Login}", BotUser.Login);
+                    break;
+                }
+                catch (System.Exception ex)
+                {
+                    BotUser.Close();
+                    closedAfterError = true;
+
+                    waitingTime = TimeSpan.FromSeconds(BotSettings.CurrentValue.WaitingSeconds);
+                    BotUser.LastError = ex.Message;
+                    BotUser.StatusMessage = $"Error: {ex.Message}";
+                    BotUser.RetryAtUtc = DateTime.UtcNow + waitingTime;
+                    BotUser.Status = BotStatus.Error;
+                    Logger.LogError(ex, ex.Message);
+
+                    if (BotSettings.CurrentValue.NotifyOnError &&
+                        TryReserveErrorNotification(ex.Message, DateTime.UtcNow))
+                    {
+                        try
+                        {
+                            await NotifyError("ERROR", ex.Message);
+                        }
+                        catch (Exception notifyEx)
+                        {
+                            Logger.LogWarning(notifyEx, "Failed to send error notification for {Login}", BotUser.Login);
+                        }
+                    }
+                }
+
+                if (!closedAfterError)
+                {
+                    BotUser.Close();
+                }
+
+                await Task.Delay(waitingTime, token);
             }
-        
-            BotUser.Close();
-            await Task.Delay(waitingTime);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            Logger.LogDebug("Bot loop cancelled for {Login}", BotUser.Login);
+        }
+        finally
+        {
+            if (BotUser.Status != BotStatus.AuthRequired)
+            {
+                BotUser.Close();
+                BotUser.Status = BotStatus.Idle;
+            }
         }
     }
 
