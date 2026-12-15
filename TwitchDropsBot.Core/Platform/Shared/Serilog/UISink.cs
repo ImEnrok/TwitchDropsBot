@@ -9,7 +9,28 @@ public class UISink : ILogEventSink
 
     public void Emit(LogEvent logEvent)
     {
+        if (logEvent is null)
+        {
+            return;
+        }
+
         var message = logEvent.RenderMessage();
-        OnLogReceived?.Invoke(message, logEvent.Level);
+        var handlers = OnLogReceived;
+        if (handlers is null)
+        {
+            return;
+        }
+
+        foreach (var subscriber in handlers.GetInvocationList())
+        {
+            try
+            {
+                ((Action<string, LogEventLevel>)subscriber)(message, logEvent.Level);
+            }
+            catch
+            {
+                // A broken UI subscriber must not break logging or other subscribers.
+            }
+        }
     }
 }

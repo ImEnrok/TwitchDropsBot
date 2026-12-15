@@ -1,5 +1,9 @@
-﻿using System.ComponentModel;
+﻿using System.Collections.Concurrent;
+using System.ComponentModel;
+using System.Drawing;
+using System.Text;
 using System.Windows.Forms;
+using Serilog.Events;
 using TwitchDropsBot.Core.Platform.Shared.Bots;
 using TwitchDropsBot.Core.Platform.Twitch.Bot;
 using TwitchDropsBot.Core.Platform.Twitch.Models;
@@ -11,24 +15,75 @@ namespace TwitchDropsBot.WinForms
         private static readonly HttpClient ImageHttpClient = CreateImageHttpClient();
 
         private const string NoInventoryIconKey = "__no_inventory_icon__";
+        private const int LogFlushIntervalMs = 150;
+        private const int SearchDebounceIntervalMs = 250;
+        private const int LogTrimThresholdLines = 2500;
+        private const int LogTrimRemoveLines = 500;
+        private const int MaxPendingLogLines = 5000;
+        private const int MaxImageCacheEntries = 1024;
+        private const int ImageDownloadConcurrency = 6;
+
+        private static readonly TimeSpan CampaignNamesMaxAge = TimeSpan.FromMinutes(5);
+        private static readonly InventoryStatusFilter[] FilterOrder =
+        {
+            InventoryStatusFilter.All,
+            InventoryStatusFilter.InProgress,
+            InventoryStatusFilter.ReadyToClaim,
+            InventoryStatusFilter.Claimed,
+            InventoryStatusFilter.Earned
+        };
 
         private readonly TwitchUser twitchUser;
+        private readonly int _uiThreadId = Environment.CurrentManagedThreadId;
         public TabPage TabPage => currentTabPage;
         private readonly object imageListLock = new object();
+        private readonly object campaignNamesLock = new object();
+        private readonly ConcurrentQueue<string> pendingLogLines = new ConcurrentQueue<string>();
+        private readonly ConcurrentDictionary<string, Task<bool>> imageLoadTasks = new(StringComparer.Ordinal);
+        private readonly ConcurrentDictionary<string, byte> loggedImageFailures = new(StringComparer.Ordinal);
+        private readonly SemaphoreSlim imageLoadSemaphore = new(ImageDownloadConcurrency, ImageDownloadConcurrency);
+        private readonly Dictionary<string, long> _imageLastAccess = new(StringComparer.Ordinal);
+        private readonly HashSet<string> referencedImageKeys = new(StringComparer.Ordinal);
+        private long imageAccessCounter;
 
         private System.Windows.Forms.Timer? inventoryRefreshTimer;
+        private System.Windows.Forms.Timer? logFlushTimer;
+        private System.Windows.Forms.Timer? searchDebounceTimer;
         private Panel? inventoryPanel;
         private Button? inventoryRefreshButton;
         private TreeView? inventoryTreeView;
         private ImageList? inventoryTreeImageList;
+        private TextBox? inventorySearchBox;
+        private ComboBox? inventoryFilterCombo;
+        private Label? inventoryStatusLabel;
+        private Label? statusLabel;
         private bool _initialized;
         private int _inventoryRefreshInProgress;
         private int _inventoryLoadGeneration;
+        private int _campaignNamesRefreshInProgress;
+        private int _disposed;
+        private int _cleanupRequested;
+        private bool _uiSinkSubscribed;
+        private int _logLineCount;
+        private bool _inventoryDirty;
+        private bool _inventoryStatusIsError;
+        private bool _hasRenderedInventory;
+        private Inventory? _lastRenderedInventory;
+        private IReadOnlyList<InventoryViewItem> _allInventoryItems = Array.Empty<InventoryViewItem>();
+        private IReadOnlyList<InventoryViewItem> _displayedItems = Array.Empty<InventoryViewItem>();
+        private Dictionary<string, string> _campaignNames = new(StringComparer.OrdinalIgnoreCase);
+        private DateTime _campaignNamesUpdatedUtc = DateTime.MinValue;
+        private TreeUiState? _lastTreeState;
+        private Dictionary<string, List<TreeNode>> _nodesByImageUrl = new(StringComparer.Ordinal);
+        private CancellationTokenSource? _imageLoadCts;
 
+        private sealed record TreeUiState(HashSet<string> Expanded, string? Selected, string? Top);
 
         public TwitchUserTab(TwitchUser twitchUser)
         {
             InitializeComponent();
+
+            this.twitchUser = twitchUser;
 
             try
             {
@@ -37,30 +92,40 @@ namespace TwitchDropsBot.WinForms
             catch (Exception ex)
             {
                 // twitchUser.Logger.Error(ex);
-                AppendLog(ex.Message);
+                TryAppendLog(ex.Message);
             }
 
-            this.twitchUser = twitchUser;
             twitchUser.PropertyChanged += TwitchUser_PropertyChanged;
 
             currentTabPage.Text = twitchUser.Login;
 
-            if (twitchUser.UISink != null)
+            var uiSink = twitchUser.UISink;
+            if (uiSink != null)
             {
-                twitchUser.UISink.OnLogReceived += (message, level) =>
-                {
-                    var prefix = level.ToString().ToUpper();
-                    AppendLog($"{prefix}: {message}");
-                };
+                uiSink.OnLogReceived += UiSink_OnLogReceived;
+                _uiSinkSubscribed = true;
             }
 
-            _initialized = true;
-            inventoryRefreshTimer?.Start();
             currentTabPage.VisibleChanged += TwitchUserTab_VisibleChanged;
+            currentTabPage.Disposed += CurrentTabPage_Disposed;
+            Disposed += TwitchUserTab_Disposed;
 
             if (inventoryTreeView != null)
             {
                 inventoryTreeView.HandleCreated += InventoryTreeView_HandleCreated;
+            }
+
+            _initialized = true;
+            inventoryRefreshTimer?.Start();
+            logFlushTimer?.Start();
+
+            try
+            {
+                RefreshStatusDisplayOnUi();
+            }
+            catch (Exception ex)
+            {
+                TryAppendLog(ex.Message);
             }
         }
 
@@ -74,49 +139,169 @@ namespace TwitchDropsBot.WinForms
             return client;
         }
 
-        private async void TwitchUser_PropertyChanged(object sender, PropertyChangedEventArgs e)
+        private void TwitchUserTab_Disposed(object? sender, EventArgs e)
+        {
+            Cleanup();
+        }
+
+        private void CurrentTabPage_Disposed(object? sender, EventArgs e)
+        {
+            Cleanup();
+        }
+
+        private void Cleanup()
+        {
+            if (Interlocked.Exchange(ref _cleanupRequested, 1) != 0)
+            {
+                return;
+            }
+
+            Interlocked.Exchange(ref _disposed, 1);
+
+            try
+            {
+                twitchUser.PropertyChanged -= TwitchUser_PropertyChanged;
+            }
+            catch
+            {
+            }
+
+            try
+            {
+                if (_uiSinkSubscribed)
+                {
+                    var uiSink = twitchUser.UISink;
+                    if (uiSink != null)
+                    {
+                        uiSink.OnLogReceived -= UiSink_OnLogReceived;
+                    }
+                }
+            }
+            catch
+            {
+            }
+
+            _uiSinkSubscribed = false;
+
+            try
+            {
+                currentTabPage.VisibleChanged -= TwitchUserTab_VisibleChanged;
+            }
+            catch
+            {
+            }
+
+            try
+            {
+                currentTabPage.Disposed -= CurrentTabPage_Disposed;
+            }
+            catch
+            {
+            }
+
+            try
+            {
+                Disposed -= TwitchUserTab_Disposed;
+            }
+            catch
+            {
+            }
+
+            try
+            {
+                if (inventoryTreeView != null)
+                {
+                    inventoryTreeView.HandleCreated -= InventoryTreeView_HandleCreated;
+                }
+            }
+            catch
+            {
+            }
+
+            try
+            {
+                inventoryRefreshTimer?.Stop();
+                inventoryRefreshTimer?.Dispose();
+            }
+            catch
+            {
+            }
+
+            try
+            {
+                logFlushTimer?.Stop();
+                logFlushTimer?.Dispose();
+            }
+            catch
+            {
+            }
+
+            try
+            {
+                searchDebounceTimer?.Stop();
+                searchDebounceTimer?.Dispose();
+            }
+            catch
+            {
+            }
+
+            try
+            {
+                var cts = Interlocked.Exchange(ref _imageLoadCts, null);
+                cts?.Cancel();
+                cts?.Dispose();
+            }
+            catch
+            {
+            }
+        }
+
+        private bool IsDisposedOrDisposing()
+        {
+            return Volatile.Read(ref _disposed) != 0
+                || IsDisposed
+                || Disposing
+                || currentTabPage.IsDisposed
+                || currentTabPage.Disposing;
+        }
+
+        private void TwitchUser_PropertyChanged(object? sender, PropertyChangedEventArgs e)
         {
             try
             {
-                if (e.PropertyName == nameof(TwitchUser.Status))
+                if (Volatile.Read(ref _disposed) != 0)
                 {
-                    await UpdateUI(twitchUser.Status);
+                    return;
                 }
 
-                if (e.PropertyName == nameof(TwitchUser.CurrentDropCurrentSession) ||
-                    e.PropertyName == nameof(TwitchUser.CurrentMinutesWatched) ||
-                    e.PropertyName == nameof(TwitchUser.RequiredMinutesWatched))
+                var propertyName = e.PropertyName;
+                if (propertyName == nameof(TwitchUser.Status) ||
+                    propertyName == nameof(TwitchUser.StatusMessage) ||
+                    propertyName == nameof(TwitchUser.LastError) ||
+                    propertyName == nameof(TwitchUser.CurrentCampaign) ||
+                    propertyName == nameof(TwitchUser.CurrentTimeBasedDrop))
                 {
-                    UpdateProgress();
+                    RunOnUiThreadSafe(RefreshStatusDisplayOnUi);
+                    return;
                 }
 
-                if (e.PropertyName == nameof(TwitchUser.CurrentCampaign) ||
-                    e.PropertyName == nameof(TwitchUser.CurrentTimeBasedDrop))
+                if (propertyName == nameof(TwitchUser.CurrentDropCurrentSession) ||
+                    propertyName == nameof(TwitchUser.CurrentMinutesWatched) ||
+                    propertyName == nameof(TwitchUser.RequiredMinutesWatched))
                 {
-                    await UpdateUI(twitchUser.Status);
+                    RunOnUiThreadSafe(UpdateProgressOnUi);
+                    return;
                 }
 
-                if (e.PropertyName == nameof(TwitchUser.StatusMessage))
+                if (propertyName == nameof(TwitchUser.RefreshInventoryResult))
                 {
-                    RunOnUiThreadSafe(() => currentTabPage.ToolTipText = twitchUser.StatusMessage ?? string.Empty);
-                    await UpdateUI(twitchUser.Status);
+                    RunOnUiThreadSafe(HandleRefreshResultChangedOnUi);
+                    return;
                 }
 
-                if (e.PropertyName == nameof(TwitchUser.Inventory))
+                if (propertyName == nameof(TwitchUser.Inventory))
                 {
-                    if (twitchUser?.Inventory != null)
-                    {
-                        try
-                        {
-                            await LoadInventoryAsync();
-                        }
-                        catch (Exception ex)
-                        {
-                            // twitchUser.Logger.Error(ex);
-                            TryAppendLog(ex.Message);
-                        }
-
-                    }
+                    RunOnUiThreadSafe(HandleInventoryChangedOnUi);
                 }
             }
             catch (Exception ex)
@@ -125,30 +310,449 @@ namespace TwitchDropsBot.WinForms
             }
         }
 
-        private void RunOnUiThreadSafe(Action action)
+        private void HandleRefreshResultChangedOnUi()
+        {
+            if (IsDisposedOrDisposing() || Volatile.Read(ref _inventoryRefreshInProgress) != 0)
+            {
+                return;
+            }
+
+            var result = twitchUser.RefreshInventoryResult;
+            if (result == null)
+            {
+                return;
+            }
+
+            if (!result.Success)
+            {
+                SetInventoryStatusTextOnUi($"Refresh failed: {ShortenText(result.ErrorMessage, 120)}", true);
+            }
+            else if (_hasRenderedInventory)
+            {
+                SetInventoryStatusTextOnUi($"Updated {DateTime.Now:HH:mm}", false);
+            }
+        }
+
+        private void HandleInventoryChangedOnUi()
+        {
+            if (IsDisposedOrDisposing())
+            {
+                return;
+            }
+
+            if (!IsInventoryTabVisible())
+            {
+                _inventoryDirty = true;
+                return;
+            }
+
+            if (!_inventoryDirty &&
+                _hasRenderedInventory &&
+                ReferenceEquals(_lastRenderedInventory, twitchUser.Inventory))
+            {
+                return;
+            }
+
+            _inventoryDirty = false;
+            RenderInventoryFromCache(updateStatusTimestamp: true);
+        }
+
+        private bool RunOnUiThreadSafe(Action action)
         {
             // Use a control that is actually hosted in the tab page as the marshalling anchor:
             // the TwitchUserTab UserControl itself is never added to a parent form.
             var anchor = labelGame;
-            if (anchor.IsDisposed || anchor.Disposing)
+            if (Volatile.Read(ref _disposed) != 0 ||
+                anchor == null ||
+                anchor.IsDisposed ||
+                anchor.Disposing)
+            {
+                return false;
+            }
+
+            try
+            {
+                if (!anchor.IsHandleCreated)
+                {
+                    if (Environment.CurrentManagedThreadId != _uiThreadId)
+                    {
+                        return false;
+                    }
+
+                    try
+                    {
+                        action();
+                        return true;
+                    }
+                    catch (Exception ex)
+                    {
+                        TryAppendLog($"UI update failed: {ex.Message}");
+                        return false;
+                    }
+                }
+
+                if (anchor.InvokeRequired)
+                {
+                    anchor.BeginInvoke(new Action(() =>
+                    {
+                        if (Volatile.Read(ref _disposed) != 0 || anchor.IsDisposed || anchor.Disposing)
+                        {
+                            return;
+                        }
+
+                        try
+                        {
+                            action();
+                        }
+                        catch (Exception ex)
+                        {
+                            TryAppendLog($"UI update failed: {ex.Message}");
+                        }
+                    }));
+                }
+                else
+                {
+                    try
+                    {
+                        action();
+                    }
+                    catch (Exception ex)
+                    {
+                        TryAppendLog($"UI update failed: {ex.Message}");
+                        return false;
+                    }
+                }
+
+                return true;
+            }
+            catch (ObjectDisposedException)
+            {
+                return false;
+            }
+            catch (InvalidOperationException)
+            {
+                return false;
+            }
+            catch (InvalidAsynchronousStateException)
+            {
+                return false;
+            }
+        }
+
+        private Task<bool> RunOnUiThreadBoolAsync(Func<bool> func)
+        {
+            var anchor = labelGame;
+            if (Volatile.Read(ref _disposed) != 0 ||
+                anchor == null ||
+                anchor.IsDisposed ||
+                anchor.Disposing)
+            {
+                return Task.FromResult(false);
+            }
+
+            try
+            {
+                if (!anchor.IsHandleCreated)
+                {
+                    if (Environment.CurrentManagedThreadId != _uiThreadId)
+                    {
+                        return Task.FromResult(false);
+                    }
+
+                    try
+                    {
+                        return Task.FromResult(func());
+                    }
+                    catch (Exception ex)
+                    {
+                        return Task.FromException<bool>(ex);
+                    }
+                }
+
+                if (!anchor.InvokeRequired)
+                {
+                    try
+                    {
+                        return Task.FromResult(func());
+                    }
+                    catch (Exception ex)
+                    {
+                        return Task.FromException<bool>(ex);
+                    }
+                }
+
+                var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                anchor.BeginInvoke(new Action(() =>
+                {
+                    try
+                    {
+                        if (Volatile.Read(ref _disposed) != 0 || anchor.IsDisposed || anchor.Disposing)
+                        {
+                            tcs.TrySetResult(false);
+                            return;
+                        }
+
+                        tcs.TrySetResult(func());
+                    }
+                    catch (Exception ex)
+                    {
+                        tcs.TrySetException(ex);
+                    }
+                }));
+
+                return tcs.Task;
+            }
+            catch (ObjectDisposedException)
+            {
+                return Task.FromResult(false);
+            }
+            catch (InvalidOperationException)
+            {
+                return Task.FromResult(false);
+            }
+            catch (InvalidAsynchronousStateException)
+            {
+                return Task.FromResult(false);
+            }
+        }
+
+        public Task UpdateUI(BotStatus status)
+        {
+            RunOnUiThreadSafe(RefreshStatusDisplayOnUi);
+            return Task.CompletedTask;
+        }
+
+        private void ApplyStatusLabelsOnUi()
+        {
+            var status = twitchUser.Status;
+            switch (status)
+            {
+                case BotStatus.Idle:
+                case BotStatus.Seeking:
+                case BotStatus.Error:
+                case BotStatus.AuthRequired:
+                    labelGame.Text = "Game : N/A";
+                    labelDrop.Text = "Drop : N/A";
+                    break;
+                default:
+                    var gameName = twitchUser.CurrentCampaign?.Game?.DisplayName
+                                   ?? twitchUser.CurrentCampaign?.Game?.Name
+                                   ?? "N/A";
+                    labelGame.Text = $"Game : {gameName}";
+                    labelDrop.Text = $"Drop : {twitchUser.CurrentTimeBasedDrop?.Name ?? "N/A"}";
+                    break;
+            }
+        }
+
+        private void RefreshStatusDisplayOnUi()
+        {
+            if (IsDisposedOrDisposing())
+            {
+                return;
+            }
+
+            ApplyStatusLabelsOnUi();
+            UpdateProgressOnUi();
+            UpdateStatusCardOnUi();
+        }
+
+        private void ResetProgressDisplay()
+        {
+            progressBar.Value = 0;
+            labelPercentage.Text = "N/A";
+            labelMinRemaining.Text = "Minutes remaining : N/A";
+        }
+
+        private void UpdateProgressOnUi()
+        {
+            if (IsDisposedOrDisposing())
+            {
+                return;
+            }
+
+            if (twitchUser.Status is BotStatus.Idle or BotStatus.Seeking or BotStatus.Error or BotStatus.AuthRequired)
+            {
+                ResetProgressDisplay();
+                return;
+            }
+
+            int? currentMinutes = twitchUser.CurrentMinutesWatched;
+            int? requiredMinutes = twitchUser.RequiredMinutesWatched;
+
+            if ((currentMinutes is null || requiredMinutes is null) &&
+                twitchUser.CurrentDropCurrentSession is { } session)
+            {
+                currentMinutes ??= session.CurrentMinutesWatched;
+                requiredMinutes ??= session.RequiredMinutesWatched;
+            }
+
+            if (currentMinutes is null || requiredMinutes is null || requiredMinutes.Value <= 0)
+            {
+                ResetProgressDisplay();
+                return;
+            }
+
+            var percentage = (int)Math.Clamp(
+                currentMinutes.Value / (double)requiredMinutes.Value * 100,
+                0,
+                100);
+            var remainingMinutes = Math.Max(0, requiredMinutes.Value - currentMinutes.Value);
+
+            progressBar.Value = percentage;
+            labelPercentage.Text = $"{percentage}%";
+            labelMinRemaining.Text = $"Minutes remaining : {remainingMinutes}";
+        }
+
+        private (string Text, Color Color) BuildStatusDisplay()
+        {
+            var status = twitchUser.Status;
+            var message = twitchUser.StatusMessage?.Trim();
+            var error = twitchUser.LastError?.Trim();
+
+            switch (status)
+            {
+                case BotStatus.Watching:
+                    var game = twitchUser.CurrentCampaign?.Game?.DisplayName
+                               ?? twitchUser.CurrentCampaign?.Game?.Name
+                               ?? "N/A";
+                    var drop = twitchUser.CurrentTimeBasedDrop?.Name ?? "N/A";
+                    return ($"Watching: {game} / {drop}", Color.ForestGreen);
+                case BotStatus.Seeking:
+                    return (string.IsNullOrWhiteSpace(message) ? "Seeking drop..." : $"Seeking: {message}", SystemColors.ControlText);
+                case BotStatus.Paused:
+                    return (string.IsNullOrWhiteSpace(message) ? "Paused" : $"Paused: {message}", Color.DarkOrange);
+                case BotStatus.AuthRequired:
+                    return (string.IsNullOrWhiteSpace(message) ? "Auth required" : $"Auth required: {message}", Color.Firebrick);
+                case BotStatus.Error:
+                    var errorText = !string.IsNullOrWhiteSpace(error) ? error : message;
+                    return (string.IsNullOrWhiteSpace(errorText) ? "Error" : $"Error: {errorText}", Color.Firebrick);
+                default:
+                    var idleText = "Idle";
+                    var detail = !string.IsNullOrWhiteSpace(error) ? error : message;
+                    if (!string.IsNullOrWhiteSpace(detail))
+                    {
+                        idleText += $": {detail}";
+                    }
+
+                    return (idleText, SystemColors.ControlText);
+            }
+        }
+
+        private string BuildTabTitle()
+        {
+            var login = twitchUser.Login ?? string.Empty;
+            var suffix = twitchUser.Status switch
+            {
+                BotStatus.Watching => " [Watching]",
+                BotStatus.Seeking => " [Seeking]",
+                BotStatus.Paused => " [Paused]",
+                BotStatus.Error => " [Error]",
+                BotStatus.AuthRequired => " [Auth]",
+                _ => string.Empty
+            };
+
+            return login + suffix;
+        }
+
+        private void UpdateStatusCardOnUi()
+        {
+            var (text, color) = BuildStatusDisplay();
+
+            if (statusLabel != null && !statusLabel.IsDisposed && !statusLabel.Disposing)
+            {
+                statusLabel.Text = text;
+                statusLabel.ForeColor = color;
+            }
+
+            if (currentTabPage != null && !currentTabPage.IsDisposed && !currentTabPage.Disposing)
+            {
+                currentTabPage.Text = BuildTabTitle();
+                var tooltip = text;
+                var message = twitchUser.StatusMessage?.Trim();
+                if (!string.IsNullOrWhiteSpace(message) && !text.Contains(message, StringComparison.Ordinal))
+                {
+                    tooltip += Environment.NewLine + message;
+                }
+
+                currentTabPage.ToolTipText = tooltip;
+            }
+        }
+
+        private void EnqueueLogLine(string message)
+        {
+            if (Volatile.Read(ref _disposed) != 0)
             {
                 return;
             }
 
             try
             {
-                if (anchor.InvokeRequired)
+                pendingLogLines.Enqueue($"[{DateTime.Now}] {message}");
+                while (pendingLogLines.Count > MaxPendingLogLines && pendingLogLines.TryDequeue(out _))
                 {
-                    if (!anchor.IsHandleCreated)
+                }
+            }
+            catch
+            {
+                // Logging must never break the caller.
+            }
+        }
+
+        private void UiSink_OnLogReceived(string message, LogEventLevel level)
+        {
+            try
+            {
+                var prefix = level.ToString().ToUpperInvariant();
+                EnqueueLogLine($"{prefix}: {message}");
+            }
+            catch
+            {
+            }
+        }
+
+        private void LogFlushTimer_Tick(object? sender, EventArgs e)
+        {
+            try
+            {
+                FlushPendingLogs();
+            }
+            catch
+            {
+            }
+        }
+
+        private void FlushPendingLogs()
+        {
+            if (pendingLogLines.IsEmpty)
+            {
+                return;
+            }
+
+            var textBox = twitchLoggerTextBox;
+            if (textBox == null || textBox.IsDisposed || textBox.Disposing)
+            {
+                return;
+            }
+
+            try
+            {
+                if (textBox.InvokeRequired)
+                {
+                    if (!textBox.IsHandleCreated)
                     {
                         return;
                     }
 
-                    anchor.BeginInvoke(action);
+                    textBox.BeginInvoke(new Action(FlushPendingLogsOnUi));
+                }
+                else if (textBox.IsHandleCreated)
+                {
+                    FlushPendingLogsOnUi();
                 }
                 else
                 {
-                    action();
+                    // Safe before the handle exists: the timer runs on the UI thread.
+                    FlushPendingLogsOnUi();
                 }
             }
             catch (ObjectDisposedException)
@@ -162,93 +766,81 @@ namespace TwitchDropsBot.WinForms
             }
         }
 
-        public Task UpdateUI(BotStatus status)
+        private void FlushPendingLogsOnUi()
         {
-            RunOnUiThreadSafe(() =>
+            if (Volatile.Read(ref _disposed) != 0)
             {
-                switch (status)
-                {
-                    case BotStatus.Idle:
-                    case BotStatus.Seeking:
-                    case BotStatus.Error:
-                    case BotStatus.AuthRequired:
-                        // reset every label
-                        labelGame.Text = "Game : N/A";
-                        labelDrop.Text = "Drop : N/A";
-                        ResetProgressDisplay();
-                        break;
-                    default:
-                        var gameName = twitchUser.CurrentCampaign?.Game?.DisplayName
-                                       ?? twitchUser.CurrentCampaign?.Game?.Name
-                                       ?? "N/A";
-                        labelGame.Text = $"Game : {gameName}";
-                        labelDrop.Text = $"Drop : {twitchUser.CurrentTimeBasedDrop?.Name ?? "N/A"}";
-                        break;
-                }
-            });
-
-            UpdateProgress();
-            return Task.CompletedTask;
-        }
-
-        private void ResetProgressDisplay()
-        {
-            progressBar.Value = 0;
-            labelPercentage.Text = "N/A";
-            labelMinRemaining.Text = "Minutes remaining : N/A";
-        }
-
-        private void AppendLog(string message)
-        {
-            if (twitchLoggerTextBox.InvokeRequired)
-            {
-                twitchLoggerTextBox.Invoke(new Action(() =>
-                {
-                    twitchLoggerTextBox.AppendText($"[{DateTime.Now}] {message}{Environment.NewLine}");
-                }));
+                return;
             }
-            else
+
+            var textBox = twitchLoggerTextBox;
+            if (textBox == null || textBox.IsDisposed || textBox.Disposing)
             {
-                twitchLoggerTextBox.AppendText($"[{DateTime.Now}] {message}{Environment.NewLine}");
+                return;
             }
+
+            var builder = new StringBuilder();
+            var dequeued = 0;
+            while (dequeued < 1000 && pendingLogLines.TryDequeue(out var line))
+            {
+                builder.Append(line).Append(Environment.NewLine);
+                dequeued++;
+            }
+
+            if (dequeued == 0)
+            {
+                return;
+            }
+
+            var batch = builder.ToString();
+            var linesAdded = 0;
+            foreach (var ch in batch)
+            {
+                if (ch == '\n')
+                {
+                    linesAdded++;
+                }
+            }
+
+            if (linesAdded == 0)
+            {
+                linesAdded = 1;
+            }
+
+            textBox.AppendText(batch);
+            _logLineCount += linesAdded;
+            TrimLogIfNeeded(textBox);
         }
 
-        private void UpdateProgress()
+        private void TrimLogIfNeeded(TextBox textBox)
         {
-            RunOnUiThreadSafe(() =>
+            if (_logLineCount <= LogTrimThresholdLines)
             {
-                if (twitchUser.Status is BotStatus.Idle or BotStatus.Seeking or BotStatus.Error or BotStatus.AuthRequired)
+                return;
+            }
+
+            while (_logLineCount > LogTrimThresholdLines)
+            {
+                var index = textBox.GetFirstCharIndexFromLine(LogTrimRemoveLines);
+                if (index <= 0)
                 {
-                    ResetProgressDisplay();
-                    return;
+                    break;
                 }
 
-                int? currentMinutes = twitchUser.CurrentMinutesWatched;
-                int? requiredMinutes = twitchUser.RequiredMinutesWatched;
+                textBox.Select(0, index);
+                textBox.SelectedText = string.Empty;
+                _logLineCount -= LogTrimRemoveLines;
+            }
 
-                if ((currentMinutes is null || requiredMinutes is null) &&
-                    twitchUser.CurrentDropCurrentSession is { } session)
-                {
-                    currentMinutes ??= session.CurrentMinutesWatched;
-                    requiredMinutes ??= session.RequiredMinutesWatched;
-                }
-
-                if (currentMinutes is null || requiredMinutes is null || requiredMinutes.Value <= 0)
-                {
-                    ResetProgressDisplay();
-                    return;
-                }
-
-                var percentage = (int)Math.Clamp(
-                    currentMinutes.Value / (double)requiredMinutes.Value * 100,
-                    0,
-                    100);
-                var remainingMinutes = Math.Max(0, requiredMinutes.Value - currentMinutes.Value);
-
-                progressBar.Value = percentage;
-                labelPercentage.Text = $"{percentage}%";
-                labelMinRemaining.Text = $"Minutes remaining : {remainingMinutes}";
-            });
+            try
+            {
+                textBox.SelectionStart = textBox.TextLength;
+                textBox.SelectionLength = 0;
+                textBox.ScrollToCaret();
+            }
+            catch
+            {
+            }
         }
 
         private void InitializeListView()
@@ -256,6 +848,27 @@ namespace TwitchDropsBot.WinForms
             // Keep the legacy ListView in the Designer for compatibility, but the
             // inventory is rendered by the tree below.
             inventoryListView.Visible = false;
+            twitchLoggerTextBox.MaxLength = 0;
+
+            statusLabel = new Label
+            {
+                Name = "labelStatus",
+                AutoEllipsis = true,
+                Location = new Point(6, 15),
+                Size = new Size(twitchLoggerTextBox.Width, 22),
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
+                TextAlign = ContentAlignment.MiddleLeft,
+                UseMnemonic = false,
+                RightToLeft = RightToLeft.No,
+                Text = "Idle"
+            };
+            Bot.Controls.Add(statusLabel);
+            statusLabel.BringToFront();
+
+            var loggerTop = statusLabel.Bottom + 2;
+            var loggerBottom = twitchLoggerTextBox.Bottom;
+            twitchLoggerTextBox.Location = new Point(twitchLoggerTextBox.Location.X, loggerTop);
+            twitchLoggerTextBox.Height = Math.Max(60, loggerBottom - loggerTop);
 
             inventoryTreeImageList = new ImageList(components)
             {
@@ -275,19 +888,120 @@ namespace TwitchDropsBot.WinForms
                 ItemHeight = 28,
                 ImageList = inventoryTreeImageList,
                 RightToLeft = RightToLeft.No,
+                TabIndex = 3
+            };
+
+            inventorySearchBox = new TextBox
+            {
+                Name = "inventorySearchBox",
+                PlaceholderText = "Search inventory",
+                Dock = DockStyle.Fill,
+                Margin = new Padding(3),
+                RightToLeft = RightToLeft.No,
                 TabIndex = 0
+            };
+            inventorySearchBox.TextChanged += InventorySearchBox_TextChanged;
+
+            inventoryFilterCombo = new ComboBox
+            {
+                Name = "inventoryFilterCombo",
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                Dock = DockStyle.Fill,
+                Margin = new Padding(3),
+                RightToLeft = RightToLeft.No,
+                TabIndex = 1
+            };
+            inventoryFilterCombo.Items.AddRange(new object[]
+            {
+                "All",
+                "In progress",
+                "Ready to claim",
+                "Claimed",
+                "Earned"
+            });
+            inventoryFilterCombo.SelectedIndex = 0;
+            inventoryFilterCombo.SelectedIndexChanged += InventoryFilterCombo_SelectedIndexChanged;
+
+            var expandAllButton = new Button
+            {
+                Name = "inventoryExpandAllButton",
+                Text = "Expand all",
+                Dock = DockStyle.Fill,
+                AutoSize = true,
+                UseVisualStyleBackColor = true,
+                RightToLeft = RightToLeft.No,
+                TabStop = false
+            };
+            expandAllButton.Click += ExpandAllButton_Click;
+
+            var collapseAllButton = new Button
+            {
+                Name = "inventoryCollapseAllButton",
+                Text = "Collapse all",
+                Dock = DockStyle.Fill,
+                AutoSize = true,
+                UseVisualStyleBackColor = true,
+                RightToLeft = RightToLeft.No,
+                TabStop = false
+            };
+            collapseAllButton.Click += CollapseAllButton_Click;
+
+            inventoryStatusLabel = new Label
+            {
+                Name = "inventoryStatusLabel",
+                AutoEllipsis = true,
+                AutoSize = false,
+                Dock = DockStyle.Fill,
+                Height = 20,
+                TextAlign = ContentAlignment.MiddleLeft,
+                UseMnemonic = false,
+                RightToLeft = RightToLeft.No,
+                Text = "Not loaded",
+                ForeColor = SystemColors.ControlText
             };
 
             inventoryRefreshButton = new Button
             {
                 Text = "Refresh",
-                Dock = DockStyle.Top,
+                Dock = DockStyle.Fill,
                 Height = 28,
                 UseVisualStyleBackColor = true,
                 RightToLeft = RightToLeft.No,
-                TabIndex = 1
+                TabIndex = 2
             };
             inventoryRefreshButton.Click += InventoryRefreshButton_Click;
+
+            var header = new TableLayoutPanel
+            {
+                Name = "inventoryHeaderPanel",
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                ColumnCount = 2,
+                RowCount = 5,
+                RightToLeft = RightToLeft.No,
+                Margin = new Padding(0),
+                Padding = new Padding(0)
+            };
+            header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
+            header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
+            for (var i = 0; i < 5; i++)
+            {
+                header.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            }
+
+            header.RowStyles[3] = new RowStyle(SizeType.Absolute, 22F);
+
+            header.Controls.Add(inventorySearchBox, 0, 0);
+            header.SetColumnSpan(inventorySearchBox, 2);
+            header.Controls.Add(inventoryFilterCombo, 0, 1);
+            header.SetColumnSpan(inventoryFilterCombo, 2);
+            header.Controls.Add(expandAllButton, 0, 2);
+            header.Controls.Add(collapseAllButton, 1, 2);
+            header.Controls.Add(inventoryStatusLabel, 0, 3);
+            header.SetColumnSpan(inventoryStatusLabel, 2);
+            header.Controls.Add(inventoryRefreshButton, 0, 4);
+            header.SetColumnSpan(inventoryRefreshButton, 2);
 
             inventoryPanel = new Panel
             {
@@ -295,7 +1009,7 @@ namespace TwitchDropsBot.WinForms
                 RightToLeft = RightToLeft.No
             };
             inventoryPanel.Controls.Add(inventoryTreeView);
-            inventoryPanel.Controls.Add(inventoryRefreshButton);
+            inventoryPanel.Controls.Add(header);
 
             groupBox2.Controls.Add(inventoryPanel);
             inventoryPanel.BringToFront();
@@ -318,7 +1032,7 @@ namespace TwitchDropsBot.WinForms
             var splitInitialized = false;
             void InitializeSplitter()
             {
-                if (splitInitialized || split.Width < 600) return;
+                if (splitInitialized || split.IsDisposed || split.Width < 600) return;
                 split.Panel1MinSize = 350;
                 split.Panel2MinSize = 220;
                 split.SplitterDistance = Math.Max(split.Panel1MinSize, split.Width - 300);
@@ -335,52 +1049,176 @@ namespace TwitchDropsBot.WinForms
                 Interval = 300_000
             };
             inventoryRefreshTimer.Tick += InventoryRefreshTimer_Tick;
+
+            logFlushTimer = new System.Windows.Forms.Timer(components)
+            {
+                Interval = LogFlushIntervalMs
+            };
+            logFlushTimer.Tick += LogFlushTimer_Tick;
+
+            searchDebounceTimer = new System.Windows.Forms.Timer(components)
+            {
+                Interval = SearchDebounceIntervalMs
+            };
+            searchDebounceTimer.Tick += SearchDebounceTimer_Tick;
         }
 
         private void InventoryTreeView_HandleCreated(object? sender, EventArgs e)
         {
-            if (IsInventoryTabVisible())
+            try
             {
-                _ = RefreshInventoryAsync();
+                LoadVisibleInventoryIfNeeded();
+            }
+            catch (Exception ex)
+            {
+                TryAppendLog(ex.Message);
             }
         }
 
         private async void InventoryRefreshTimer_Tick(object? sender, EventArgs e)
         {
-            if (!IsInventoryTabVisible())
+            try
             {
-                return;
-            }
+                if (!IsInventoryTabVisible())
+                {
+                    return;
+                }
 
-            await RefreshInventoryAsync();
+                await RefreshInventoryAsync();
+            }
+            catch (Exception ex)
+            {
+                TryAppendLog($"Inventory refresh failed: {ex.Message}");
+            }
         }
 
         private void TwitchUserTab_VisibleChanged(object? sender, EventArgs e)
         {
-            if (!IsInventoryTabVisible())
+            try
+            {
+                if (!IsInventoryTabVisible())
+                {
+                    return;
+                }
+
+                FlushPendingLogs();
+                RefreshStatusDisplayOnUi();
+                LoadVisibleInventoryIfNeeded();
+            }
+            catch (Exception ex)
+            {
+                TryAppendLog(ex.Message);
+            }
+        }
+
+        private void LoadVisibleInventoryIfNeeded()
+        {
+            if (!_initialized || IsDisposedOrDisposing() || !IsInventoryTabVisible())
             {
                 return;
             }
 
-            _ = RefreshInventoryAsync();
+            var inventory = twitchUser.Inventory;
+            if (_inventoryDirty ||
+                !_hasRenderedInventory ||
+                !ReferenceEquals(_lastRenderedInventory, inventory))
+            {
+                _inventoryDirty = false;
+                RenderInventoryFromCache(updateStatusTimestamp: true);
+            }
         }
 
         private bool IsInventoryTabVisible()
         {
             return _initialized
-                && !currentTabPage.IsDisposed
-                && !currentTabPage.Disposing
+                && !IsDisposedOrDisposing()
                 && currentTabPage.Visible;
         }
 
         private async void InventoryRefreshButton_Click(object? sender, EventArgs e)
         {
-            await RefreshInventoryAsync();
+            try
+            {
+                await RefreshInventoryAsync();
+            }
+            catch (Exception ex)
+            {
+                TryAppendLog($"Inventory refresh failed: {ex.Message}");
+            }
         }
 
-        private async Task RefreshInventoryAsync()
+        public Task RefreshInventoryAsyncPublic()
         {
-            if (!_initialized)
+            return RefreshInventoryAsync();
+        }
+
+        public Task RefreshInventoryNowAsync()
+        {
+            return RefreshInventoryAsync();
+        }
+
+        public void RefreshInventory()
+        {
+            try
+            {
+                _ = RefreshInventoryAsync();
+            }
+            catch (Exception ex)
+            {
+                TryAppendLog($"Inventory refresh failed: {ex.Message}");
+            }
+        }
+
+        public void FocusSearch()
+        {
+            try
+            {
+                if (Volatile.Read(ref _disposed) != 0)
+                {
+                    return;
+                }
+
+                var box = inventorySearchBox;
+                if (box == null || box.IsDisposed || box.Disposing || !box.IsHandleCreated)
+                {
+                    return;
+                }
+
+                if (box.InvokeRequired)
+                {
+                    box.BeginInvoke(new Action(() =>
+                    {
+                        try
+                        {
+                            if (!box.IsDisposed && !box.Disposing)
+                            {
+                                box.Focus();
+                                box.SelectAll();
+                            }
+                        }
+                        catch
+                        {
+                        }
+                    }));
+                    return;
+                }
+
+                box.Focus();
+                box.SelectAll();
+            }
+            catch
+            {
+            }
+        }
+
+        public void FocusInventorySearch()
+        {
+            FocusSearch();
+        }
+
+        public async Task RefreshInventoryAsync()
+        {
+            if (!_initialized || IsDisposedOrDisposing())
             {
                 return;
             }
@@ -390,23 +1228,103 @@ namespace TwitchDropsBot.WinForms
                 return;
             }
 
-            SetInventoryRefreshButtonEnabled(false);
-
             try
             {
-                var inventoryBeforeRefresh = twitchUser.Inventory;
-                var result = await twitchUser.RefreshInventoryAsync();
-                if (result is { Success: false })
+                await RunOnUiThreadBoolAsync(() =>
                 {
-                    TryAppendLog($"Inventory refresh failed: {result.ErrorMessage ?? "Unknown error"}");
+                    SetInventoryBusyOnUi(true);
+                    return true;
+                }).ConfigureAwait(false);
+
+                var namesUpdated = false;
+                try
+                {
+                    namesUpdated = await RefreshCampaignNamesIfStaleAsync().ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    TryAppendLog($"Campaign name lookup failed: {ex.Message}");
                 }
 
-                // The setter raises PropertyChanged when a new snapshot arrives, which
-                // already triggers LoadInventoryAsync. Only refresh the tree here when
-                // the snapshot did not change (for example, a failed fetch).
-                if (ReferenceEquals(inventoryBeforeRefresh, twitchUser.Inventory))
+                string? failure = null;
+                try
                 {
-                    await LoadInventoryAsync();
+                    var result = await twitchUser.RefreshInventoryAsync().ConfigureAwait(false);
+                    if (result is { Success: false })
+                    {
+                        failure = string.IsNullOrWhiteSpace(result.ErrorMessage)
+                            ? "Unknown error"
+                            : result.ErrorMessage;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    failure = string.IsNullOrWhiteSpace(ex.Message) ? ex.GetType().Name : ex.Message;
+                }
+
+                if (failure != null)
+                {
+                    TryAppendLog($"Inventory refresh failed: {failure}");
+                }
+
+                var failed = failure;
+                var updatedNames = namesUpdated;
+                try
+                {
+                    await RunOnUiThreadBoolAsync(() =>
+                    {
+                        if (IsDisposedOrDisposing())
+                        {
+                            return false;
+                        }
+
+                        try
+                        {
+                            var failedResult = failed != null;
+                            var statusText = failedResult
+                                ? $"Refresh failed: {ShortenText(failed, 120)}"
+                                : $"Updated {DateTime.Now:HH:mm}";
+
+                            if (!IsInventoryTabVisible())
+                            {
+                                _inventoryDirty = true;
+                                SetInventoryStatusTextOnUi(statusText, failedResult);
+                                return true;
+                            }
+
+                            var shouldRender = !_hasRenderedInventory
+                                || _inventoryDirty
+                                || !ReferenceEquals(_lastRenderedInventory, twitchUser.Inventory)
+                                || (updatedNames && !failedResult);
+
+                            if (shouldRender)
+                            {
+                                RenderInventoryFromCache(updateStatusTimestamp: false);
+                                if (_inventoryStatusIsError)
+                                {
+                                    return true;
+                                }
+                            }
+                            else if (_hasRenderedInventory)
+                            {
+                                // Keep the existing tree (including its expansion state) on unchanged or failed refreshes.
+                                _inventoryDirty = false;
+                            }
+
+                            SetInventoryStatusTextOnUi(statusText, failedResult);
+                        }
+                        catch (Exception ex)
+                        {
+                            TryAppendLog($"Inventory display failed: {ex.Message}");
+                            SetInventoryStatusTextOnUi($"Refresh failed: {ShortenText(ex.Message, 120)}", true);
+                        }
+
+                        return true;
+                    }).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    TryAppendLog($"Inventory display failed: {ex.Message}");
                 }
             }
             catch (Exception ex)
@@ -415,234 +1333,342 @@ namespace TwitchDropsBot.WinForms
             }
             finally
             {
-                SetInventoryRefreshButtonEnabled(true);
+                try
+                {
+                    await RunOnUiThreadBoolAsync(() =>
+                    {
+                        SetInventoryBusyOnUi(false);
+                        return true;
+                    }).ConfigureAwait(false);
+                }
+                catch
+                {
+                }
+
                 Interlocked.Exchange(ref _inventoryRefreshInProgress, 0);
             }
         }
 
-        private void SetInventoryRefreshButtonEnabled(bool enabled)
+        private async Task<bool> RefreshCampaignNamesIfStaleAsync()
         {
-            var button = inventoryRefreshButton;
-            if (button == null || button.IsDisposed || button.Disposing)
+            var now = DateTime.UtcNow;
+            lock (campaignNamesLock)
+            {
+                if (_campaignNamesUpdatedUtc != DateTime.MinValue &&
+                    now - _campaignNamesUpdatedUtc < CampaignNamesMaxAge)
+                {
+                    return false;
+                }
+            }
+
+            if (Interlocked.Exchange(ref _campaignNamesRefreshInProgress, 1) == 1)
+            {
+                return false;
+            }
+
+            try
+            {
+                var campaigns = await twitchUser.TwitchRepository.FetchDropsAsync().ConfigureAwait(false);
+                var names = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                if (campaigns != null)
+                {
+                    foreach (var campaign in campaigns)
+                    {
+                        if (campaign == null)
+                        {
+                            continue;
+                        }
+
+                        if (!string.IsNullOrWhiteSpace(campaign.Id) && !string.IsNullOrWhiteSpace(campaign.Name))
+                        {
+                            names[campaign.Id] = campaign.Name;
+                        }
+                    }
+                }
+
+                lock (campaignNamesLock)
+                {
+                    _campaignNames = names;
+                    _campaignNamesUpdatedUtc = DateTime.UtcNow;
+                }
+
+                return true;
+            }
+            catch (Exception ex)
+            {
+                TryAppendLog($"Campaign name lookup failed: {ex.Message}");
+                return false;
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _campaignNamesRefreshInProgress, 0);
+            }
+        }
+
+        private Dictionary<string, string> GetCampaignNamesSnapshot()
+        {
+            lock (campaignNamesLock)
+            {
+                return new Dictionary<string, string>(_campaignNames, StringComparer.OrdinalIgnoreCase);
+            }
+        }
+
+        private void SetInventoryBusyOnUi(bool busy)
+        {
+            if (IsDisposedOrDisposing())
             {
                 return;
             }
 
-            button.Enabled = enabled;
+            var button = inventoryRefreshButton;
+            if (button != null && !button.IsDisposed && !button.Disposing)
+            {
+                button.Enabled = !busy;
+            }
+
+            if (busy)
+            {
+                SetInventoryStatusTextOnUi("Refreshing...", false);
+            }
         }
 
-        private async Task LoadInventoryAsync()
+        private void SetInventoryStatusTextOnUi(string text, bool isError)
         {
-            if (!_initialized)
+            var label = inventoryStatusLabel;
+            if (label == null || label.IsDisposed || label.Disposing)
+            {
+                return;
+            }
+
+            label.Text = text;
+            label.ForeColor = isError ? Color.Firebrick : SystemColors.ControlText;
+            label.Tag = text;
+            _inventoryStatusIsError = isError;
+        }
+
+        private void RenderInventoryFromCache(bool updateStatusTimestamp)
+        {
+            if (IsDisposedOrDisposing())
+            {
+                return;
+            }
+
+            var tree = inventoryTreeView;
+            if (tree == null || tree.IsDisposed || tree.Disposing || tree.InvokeRequired)
             {
                 return;
             }
 
             var generation = Interlocked.Increment(ref _inventoryLoadGeneration);
+            _lastRenderedInventory = twitchUser.Inventory;
+            _inventoryDirty = false;
 
+            IReadOnlyList<InventoryViewItem> built;
             try
             {
-                var campaignNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                try
-                {
-                    var campaigns = await twitchUser.TwitchRepository.FetchDropsAsync();
-                    foreach (var campaign in campaigns)
-                    {
-                        if (!string.IsNullOrWhiteSpace(campaign.Id) && !string.IsNullOrWhiteSpace(campaign.Name))
-                        {
-                            campaignNames[campaign.Id] = campaign.Name;
-                        }
-                    }
-                }
-                catch (Exception ex)
-                {
-                    TryAppendLog($"Campaign name lookup failed: {ex.Message}");
-                }
-
-                var items = InventoryViewBuilder.Build(twitchUser.Inventory, campaignNames);
-                if (items.Count == 0)
-                {
-                    if (IsCurrentInventoryLoad(generation))
-                    {
-                        ShowInventoryMessage("No inventory items yet");
-                    }
-
-                    return;
-                }
-
-                await LoadInventoryImagesAsync(items);
-                if (IsCurrentInventoryLoad(generation))
-                {
-                    UpdateInventoryTree(items);
-                }
+                built = InventoryViewBuilder.Build(twitchUser.Inventory, GetCampaignNamesSnapshot());
             }
             catch (Exception ex)
             {
                 TryAppendLog($"Inventory display failed: {ex.Message}");
-                if (IsCurrentInventoryLoad(generation))
-                {
-                    ShowInventoryMessage("Inventory unavailable");
-                }
+                built = Array.Empty<InventoryViewItem>();
             }
+
+            _allInventoryItems = built;
+            _hasRenderedInventory = true;
+            RenderFilteredInventoryOnUi(generation, saveState: true, updateStatusTimestamp: updateStatusTimestamp);
         }
 
-        private bool IsCurrentInventoryLoad(int generation)
+        private void ApplyInventoryFilterOnUi()
         {
-            if (generation != Volatile.Read(ref _inventoryLoadGeneration) || IsDisposed)
-            {
-                return false;
-            }
-
-            if (currentTabPage.IsDisposed || currentTabPage.Disposing)
-            {
-                return false;
-            }
-
-            var tree = inventoryTreeView;
-            return tree == null || (!tree.IsDisposed && !tree.Disposing);
-        }
-
-        private async Task LoadInventoryImagesAsync(IReadOnlyList<InventoryViewItem> items)
-        {
-            var urls = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var item in items)
-            {
-                if (!string.IsNullOrWhiteSpace(item.GameImageUrl))
-                {
-                    urls.Add(item.GameImageUrl);
-                }
-
-                if (!string.IsNullOrWhiteSpace(item.ImageUrl))
-                {
-                    urls.Add(item.ImageUrl);
-                }
-            }
-
-            if (urls.Count == 0)
+            if (IsDisposedOrDisposing() || !_initialized)
             {
                 return;
             }
 
-            await Task.WhenAll(urls.Select(EnsureInventoryImageAsync));
+            var tree = inventoryTreeView;
+            if (tree == null || tree.IsDisposed || tree.Disposing || tree.InvokeRequired)
+            {
+                return;
+            }
+
+            if (!_hasRenderedInventory)
+            {
+                if (twitchUser.Inventory != null)
+                {
+                    RenderInventoryFromCache(updateStatusTimestamp: true);
+                }
+                else
+                {
+                    ShowInventoryMessageOnUi("No inventory items yet");
+                }
+
+                return;
+            }
+
+            var generation = Interlocked.Increment(ref _inventoryLoadGeneration);
+            RenderFilteredInventoryOnUi(generation, saveState: true, updateStatusTimestamp: false);
         }
 
-        private async Task<bool> EnsureInventoryImageAsync(string url)
+        private void RenderFilteredInventoryOnUi(int generation, bool saveState, bool updateStatusTimestamp)
         {
-            var imageList = inventoryTreeImageList;
-            if (imageList == null || string.IsNullOrWhiteSpace(url))
+            if (IsDisposedOrDisposing())
             {
-                return false;
+                return;
+            }
+
+            IReadOnlyList<InventoryViewItem> displayItems;
+            try
+            {
+                var filter = GetSelectedStatusFilter();
+                var search = inventorySearchBox != null && !inventorySearchBox.IsDisposed && !inventorySearchBox.Disposing
+                    ? inventorySearchBox.Text
+                    : string.Empty;
+                displayItems = InventoryViewFilter.Apply(_allInventoryItems, search, filter);
+            }
+            catch (Exception ex)
+            {
+                TryAppendLog($"Inventory filter failed: {ex.Message}");
+                displayItems = _allInventoryItems;
+            }
+
+            _displayedItems = displayItems;
+
+            if (displayItems.Count == 0)
+            {
+                var message = _allInventoryItems.Count == 0
+                    ? "No inventory items yet"
+                    : "No inventory items match the current search or filter";
+                ShowInventoryMessageOnUi(message);
+                UpdateReferencedImageKeys(Array.Empty<InventoryViewItem>());
+                _nodesByImageUrl = new Dictionary<string, List<TreeNode>>(StringComparer.Ordinal);
+                if (updateStatusTimestamp && !_inventoryStatusIsError)
+                {
+                    SetInventoryStatusTextOnUi($"Updated {DateTime.Now:HH:mm}", false);
+                }
+
+                return;
+            }
+
+            UpdateInventoryTree(displayItems, generation, saveState, updateStatusTimestamp);
+        }
+
+        private InventoryStatusFilter GetSelectedStatusFilter()
+        {
+            var combo = inventoryFilterCombo;
+            if (combo == null || combo.IsDisposed || combo.Disposing)
+            {
+                return InventoryStatusFilter.All;
+            }
+
+            var index = combo.SelectedIndex;
+            if (index < 0 || index >= FilterOrder.Length)
+            {
+                return InventoryStatusFilter.All;
+            }
+
+            return FilterOrder[index];
+        }
+
+        private void UpdateInventoryTree(
+            IReadOnlyList<InventoryViewItem> displayItems,
+            int generation,
+            bool saveState,
+            bool updateStatusTimestamp)
+        {
+            var tree = inventoryTreeView;
+            if (tree == null || tree.IsDisposed || tree.Disposing || tree.InvokeRequired || Volatile.Read(ref _disposed) != 0)
+            {
+                return;
             }
 
             try
             {
-                lock (imageListLock)
+                if (saveState)
                 {
-                    if (imageList.Images.ContainsKey(url))
+                    var captured = CaptureTreeState();
+                    if (captured != null)
                     {
-                        return true;
+                        _lastTreeState = captured;
                     }
                 }
 
-                var bytes = await ImageHttpClient.GetByteArrayAsync(url).ConfigureAwait(false);
-                if (bytes.Length == 0)
-                {
-                    return false;
-                }
+                UpdateReferencedImageKeys(displayItems);
 
-                using var stream = new MemoryStream(bytes);
-                using var source = new Bitmap(stream);
-                using var image = new Bitmap(source, new Size(24, 24));
+                var inProgress = displayItems
+                    .Where(item => item.Section == InventoryViewSection.InProgress)
+                    .ToList();
+                var earned = displayItems
+                    .Where(item => item.Section == InventoryViewSection.Earned)
+                    .ToList();
 
-                var added = TryRunOnUiThread(() =>
-                {
-                    lock (imageListLock)
-                    {
-                        if (!imageList.Images.ContainsKey(url))
-                        {
-                            if (imageList.Images.Count > 512)
-                            {
-                                imageList.Images.Clear();
-                                imageList.Images.Add(NoInventoryIconKey, new Bitmap(24, 24));
-                            }
+                var inProgressTitle = BuildSectionTitle("In progress", inProgress, InventoryViewSection.InProgress);
+                var earnedTitle = BuildSectionTitle("Earned", earned, InventoryViewSection.Earned);
 
-                            imageList.Images.Add(url, new Bitmap(image));
-                        }
-                    }
-                });
+                var state = _lastTreeState;
+                Dictionary<string, TreeNode>? nodesByName = null;
 
-                return added && HasInventoryImage(url);
-            }
-            catch (Exception ex)
-            {
-                TryAppendLog($"Inventory image failed ({url}): {ex.Message}");
-                return false;
-            }
-        }
-
-        private bool HasInventoryImage(string url)
-        {
-            var imageList = inventoryTreeImageList;
-            if (imageList == null)
-            {
-                return false;
-            }
-
-            lock (imageListLock)
-            {
-                return imageList.Images.ContainsKey(url);
-            }
-        }
-
-        private string? GetInventoryImageKey(string? url)
-        {
-            if (string.IsNullOrWhiteSpace(url))
-            {
-                return null;
-            }
-
-            return HasInventoryImage(url) ? url : null;
-        }
-
-        private void UpdateInventoryTree(IReadOnlyList<InventoryViewItem> items)
-        {
-            TryRunOnUiThread(() =>
-            {
-                if (inventoryTreeView == null)
-                {
-                    return;
-                }
-
-                inventoryTreeView.BeginUpdate();
+                tree.BeginUpdate();
                 try
                 {
-                    inventoryTreeView.Nodes.Clear();
+                    tree.Nodes.Clear();
 
-                    var inProgress = items
-                        .Where(item => item.Section == InventoryViewSection.InProgress)
-                        .ToList();
-                    var earned = items
-                        .Where(item => item.Section == InventoryViewSection.Earned)
-                        .ToList();
+                    var inProgressNode = BuildSectionNode("section:InProgress", inProgressTitle, inProgress);
+                    var earnedNode = BuildSectionNode("section:Earned", earnedTitle, earned);
+                    tree.Nodes.Add(inProgressNode);
+                    tree.Nodes.Add(earnedNode);
 
-                    var inProgressNode = BuildSectionNode($"In progress ({inProgress.Count})", inProgress);
-                    var earnedNode = BuildSectionNode($"Earned ({earned.Count})", earned);
-                    inventoryTreeView.Nodes.Add(inProgressNode);
-                    inventoryTreeView.Nodes.Add(earnedNode);
-                    ApplyImageKey(inProgressNode, null);
-                    ApplyImageKey(earnedNode, null);
-                    inventoryTreeView.CollapseAll();
+                    nodesByName = CollectNodesByName(tree.Nodes);
+                    if (state != null)
+                    {
+                        RestoreExpansion(nodesByName, state);
+                    }
+
+                    _nodesByImageUrl = BuildNodesByImageUrl(tree.Nodes);
                 }
                 finally
                 {
-                    inventoryTreeView.EndUpdate();
+                    tree.EndUpdate();
                 }
-            });
+
+                if (state != null && nodesByName != null)
+                {
+                    RestoreSelectionAndTop(tree, nodesByName, state);
+                }
+
+                if (updateStatusTimestamp && !_inventoryStatusIsError)
+                {
+                    SetInventoryStatusTextOnUi($"Updated {DateTime.Now:HH:mm}", false);
+                }
+
+                StartInventoryImageLoading(displayItems, generation);
+            }
+            catch (Exception ex)
+            {
+                TryAppendLog($"Inventory display failed: {ex.Message}");
+                ShowInventoryMessageOnUi("Inventory unavailable");
+                SetInventoryStatusTextOnUi("Inventory unavailable", true);
+            }
         }
 
-        private TreeNode BuildSectionNode(string title, IReadOnlyList<InventoryViewItem> items)
+        private static string BuildSectionTitle(string label, IReadOnlyList<InventoryViewItem> items, InventoryViewSection section)
         {
-            var sectionNode = new TreeNode(title);
+            var campaigns = InventoryViewBuilder.CountCampaigns(items, section);
+            var drops = InventoryViewBuilder.CountDrops(items, section);
+            return $"{label} ({FormatCount(campaigns, "campaign")}, {FormatCount(drops, "drop")})";
+        }
+
+        private static string FormatCount(int count, string singular)
+        {
+            return $"{count} {(count == 1 ? singular : singular + "s")}";
+        }
+
+        private TreeNode BuildSectionNode(string sectionName, string title, IReadOnlyList<InventoryViewItem> items)
+        {
+            var sectionNode = new TreeNode(title)
+            {
+                Name = sectionName
+            };
             ApplyImageKey(sectionNode, null);
 
             var gameGroups = items
@@ -654,10 +1680,19 @@ namespace TwitchDropsBot.WinForms
             foreach (var gameGroup in gameGroups)
             {
                 var gameItems = gameGroup.ToList();
-                var gameNode = new TreeNode(gameGroup.Key);
-                var gameImageKey = GetInventoryImageKey(
-                    gameItems.Select(item => item.GameImageUrl).FirstOrDefault(url => !string.IsNullOrWhiteSpace(url)));
-                ApplyImageKey(gameNode, gameImageKey);
+                var gameImageUrl = gameItems
+                    .Select(item => item.GameImageUrl)
+                    .FirstOrDefault(url => !string.IsNullOrWhiteSpace(url));
+                var gameNode = new TreeNode(gameGroup.Key)
+                {
+                    Name = $"game:{NormalizeNodeKeyPart(gameGroup.Key, lowerCase: true)}"
+                };
+                if (!string.IsNullOrWhiteSpace(gameImageUrl))
+                {
+                    gameNode.Tag = gameImageUrl;
+                }
+
+                ApplyImageKey(gameNode, GetInventoryImageKey(gameImageUrl));
 
                 var campaignGroups = gameItems
                     .GroupBy(
@@ -674,6 +1709,9 @@ namespace TwitchDropsBot.WinForms
                     var campaignName = string.IsNullOrWhiteSpace(campaignItems[0].CampaignName)
                         ? "Unknown campaign"
                         : campaignItems[0].CampaignName;
+                    var campaignId = campaignItems
+                        .Select(item => item.CampaignId)
+                        .FirstOrDefault(id => !string.IsNullOrWhiteSpace(id));
                     var endsAt = campaignItems
                         .Select(item => item.EndsAt)
                         .FirstOrDefault(value => value.HasValue);
@@ -689,11 +1727,18 @@ namespace TwitchDropsBot.WinForms
                         campaignText += $"  {campaignLevelItem.StatusText}";
                     }
 
+                    var campaignImageUrl = FirstNonEmpty(campaignLevelItem?.ImageUrl, gameImageUrl);
                     var campaignNode = new TreeNode(campaignText)
                     {
+                        Name = $"campaign:{NormalizeNodeKeyPart(FirstNonEmpty(campaignId, campaignName))}",
                         ToolTipText = BuildCampaignToolTip(campaignItems, campaignLevelItem, endsAt)
                     };
-                    ApplyImageKey(campaignNode, GetInventoryImageKey(campaignLevelItem?.ImageUrl) ?? gameImageKey);
+                    if (!string.IsNullOrWhiteSpace(campaignImageUrl))
+                    {
+                        campaignNode.Tag = campaignImageUrl;
+                    }
+
+                    ApplyImageKey(campaignNode, GetInventoryImageKey(campaignImageUrl));
 
                     var dropItems = campaignItems
                         .Where(item => !item.IsCampaignLevel)
@@ -707,8 +1752,14 @@ namespace TwitchDropsBot.WinForms
                             : $"{drop.Name}  {drop.StatusText}";
                         var dropNode = new TreeNode(dropText)
                         {
+                            Name = $"drop:{NormalizeNodeKeyPart(FirstNonEmpty(drop.Id, drop.Name))}",
                             ToolTipText = BuildDropToolTip(drop)
                         };
+                        if (!string.IsNullOrWhiteSpace(drop.ImageUrl))
+                        {
+                            dropNode.Tag = drop.ImageUrl;
+                        }
+
                         ApplyImageKey(dropNode, GetInventoryImageKey(drop.ImageUrl));
                         campaignNode.Nodes.Add(dropNode);
                     }
@@ -720,6 +1771,36 @@ namespace TwitchDropsBot.WinForms
             }
 
             return sectionNode;
+        }
+
+        private static string NormalizeNodeKeyPart(string? value, bool lowerCase = false)
+        {
+            var trimmed = (value ?? string.Empty).Trim();
+            if (trimmed.Length == 0)
+            {
+                trimmed = "unknown";
+            }
+
+            return lowerCase ? trimmed.ToLowerInvariant() : trimmed;
+        }
+
+        private static string? FirstNonEmpty(params string?[] values)
+        {
+            foreach (var value in values)
+            {
+                if (!string.IsNullOrWhiteSpace(value))
+                {
+                    return value;
+                }
+            }
+
+            return null;
+        }
+
+        private static string ShortenText(string? text, int maxLength)
+        {
+            var value = string.IsNullOrWhiteSpace(text) ? "Unknown error" : text.Trim();
+            return value.Length <= maxLength ? value : value[..maxLength] + "...";
         }
 
         private static string BuildCampaignToolTip(
@@ -749,6 +1830,8 @@ namespace TwitchDropsBot.WinForms
                 lines.Add($"Drops: {campaignItems.Count(item => !item.IsCampaignLevel)}");
             }
 
+            AppendAccountAndDetailsLines(lines, campaignLevelItem ?? first);
+
             return string.Join(Environment.NewLine, lines);
         }
 
@@ -768,12 +1851,33 @@ namespace TwitchDropsBot.WinForms
             lines.Add($"Progress: {BuildProgressText(item)}");
             lines.Add($"Status: {item.StatusText}");
 
+            AppendAccountAndDetailsLines(lines, item);
+
             if (item.LastAwardedAt.HasValue)
             {
                 lines.Add($"Last awarded: {FormatInventoryDateTime(item.LastAwardedAt.Value)}");
             }
 
             return string.Join(Environment.NewLine, lines);
+        }
+
+        private static void AppendAccountAndDetailsLines(List<string> lines, InventoryViewItem item)
+        {
+            if (item.IsAccountConnected.HasValue || item.NeedsAccountLink)
+            {
+                lines.Add($"Account: {(item.IsAccountConnected == true ? "linked" : "not linked")}");
+                if (item.NeedsAccountLink)
+                {
+                    lines.Add(string.IsNullOrWhiteSpace(item.AccountLinkURL)
+                        ? "Account link required"
+                        : $"Link account: {item.AccountLinkURL}");
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(item.DetailsURL))
+            {
+                lines.Add($"Details: {item.DetailsURL}");
+            }
         }
 
         private static string BuildProgressText(InventoryViewItem item)
@@ -821,28 +1925,553 @@ namespace TwitchDropsBot.WinForms
             node.SelectedImageKey = imageKey;
         }
 
-        private void ShowInventoryMessage(string message)
+        private TreeUiState? CaptureTreeState()
+        {
+            var tree = inventoryTreeView;
+            if (tree == null || tree.IsDisposed || tree.Disposing)
+            {
+                return null;
+            }
+
+            var expanded = new HashSet<string>(StringComparer.Ordinal);
+            var hasNamedNodes = false;
+            void Walk(TreeNodeCollection nodes)
+            {
+                foreach (TreeNode node in nodes)
+                {
+                    if (!string.IsNullOrEmpty(node.Name))
+                    {
+                        hasNamedNodes = true;
+                        if (node.IsExpanded)
+                        {
+                            expanded.Add(node.Name);
+                        }
+                    }
+
+                    Walk(node.Nodes);
+                }
+            }
+
+            Walk(tree.Nodes);
+            if (!hasNamedNodes)
+            {
+                return null;
+            }
+
+            var selected = tree.SelectedNode?.Name;
+            var top = tree.TopNode?.Name;
+            return new TreeUiState(
+                expanded,
+                string.IsNullOrEmpty(selected) ? null : selected,
+                string.IsNullOrEmpty(top) ? null : top);
+        }
+
+        private static Dictionary<string, TreeNode> CollectNodesByName(TreeNodeCollection nodes)
+        {
+            var map = new Dictionary<string, TreeNode>(StringComparer.Ordinal);
+            void Walk(TreeNodeCollection collection)
+            {
+                foreach (TreeNode node in collection)
+                {
+                    if (!string.IsNullOrEmpty(node.Name))
+                    {
+                        map.TryAdd(node.Name, node);
+                    }
+
+                    Walk(node.Nodes);
+                }
+            }
+
+            Walk(nodes);
+            return map;
+        }
+
+        private static void RestoreExpansion(Dictionary<string, TreeNode> nodesByName, TreeUiState state)
+        {
+            foreach (var name in state.Expanded)
+            {
+                if (nodesByName.TryGetValue(name, out var node))
+                {
+                    node.Expand();
+                }
+            }
+        }
+
+        private static void RestoreSelectionAndTop(TreeView tree, Dictionary<string, TreeNode> nodesByName, TreeUiState state)
+        {
+            if (state.Selected != null && nodesByName.TryGetValue(state.Selected, out var selected))
+            {
+                try
+                {
+                    tree.SelectedNode = selected;
+                }
+                catch
+                {
+                }
+            }
+
+            if (state.Top != null && nodesByName.TryGetValue(state.Top, out var top))
+            {
+                try
+                {
+                    tree.TopNode = top;
+                }
+                catch
+                {
+                }
+            }
+        }
+
+        private static Dictionary<string, List<TreeNode>> BuildNodesByImageUrl(TreeNodeCollection nodes)
+        {
+            var map = new Dictionary<string, List<TreeNode>>(StringComparer.Ordinal);
+            void Walk(TreeNodeCollection collection)
+            {
+                foreach (TreeNode node in collection)
+                {
+                    if (node.Tag is string url && !string.IsNullOrWhiteSpace(url))
+                    {
+                        if (!map.TryGetValue(url, out var list))
+                        {
+                            list = new List<TreeNode>();
+                            map[url] = list;
+                        }
+
+                        list.Add(node);
+                    }
+
+                    Walk(node.Nodes);
+                }
+            }
+
+            Walk(nodes);
+            return map;
+        }
+
+        private void UpdateReferencedImageKeys(IReadOnlyList<InventoryViewItem> items)
+        {
+            var urls = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var item in items)
+            {
+                if (!string.IsNullOrWhiteSpace(item.GameImageUrl))
+                {
+                    urls.Add(item.GameImageUrl);
+                }
+
+                if (!string.IsNullOrWhiteSpace(item.ImageUrl))
+                {
+                    urls.Add(item.ImageUrl);
+                }
+            }
+
+            lock (imageListLock)
+            {
+                referencedImageKeys.Clear();
+                foreach (var url in urls)
+                {
+                    referencedImageKeys.Add(url);
+                }
+            }
+        }
+
+        private void StartInventoryImageLoading(IReadOnlyList<InventoryViewItem> items, int generation)
+        {
+            var urls = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var item in items)
+            {
+                if (!string.IsNullOrWhiteSpace(item.GameImageUrl))
+                {
+                    urls.Add(item.GameImageUrl);
+                }
+
+                if (!string.IsNullOrWhiteSpace(item.ImageUrl))
+                {
+                    urls.Add(item.ImageUrl);
+                }
+            }
+
+            var cts = new CancellationTokenSource();
+            var previous = Interlocked.Exchange(ref _imageLoadCts, cts);
+            try
+            {
+                previous?.Cancel();
+                previous?.Dispose();
+            }
+            catch
+            {
+            }
+
+            if (urls.Count == 0)
+            {
+                return;
+            }
+
+            var token = cts.Token;
+            var urlList = urls.ToList();
+            _ = Task.Run(() => LoadInventoryImagesAsync(urlList, generation, token));
+        }
+
+        private async Task LoadInventoryImagesAsync(IReadOnlyList<string> urls, int generation, CancellationToken token)
         {
             try
             {
-                TryRunOnUiThread(() =>
+                var queue = new ConcurrentQueue<string>(urls);
+                var workerCount = Math.Min(ImageDownloadConcurrency, urls.Count);
+                var workers = new List<Task>(workerCount);
+                for (var i = 0; i < workerCount; i++)
                 {
-                    if (inventoryTreeView == null)
+                    workers.Add(ProcessInventoryImageQueueAsync(queue, generation, token));
+                }
+
+                await Task.WhenAll(workers).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (Exception ex)
+            {
+                TryAppendLog($"Inventory image load failed: {ex.Message}");
+            }
+        }
+
+        private async Task ProcessInventoryImageQueueAsync(
+            ConcurrentQueue<string> queue,
+            int generation,
+            CancellationToken token)
+        {
+            while (queue.TryDequeue(out var url))
+            {
+                if (token.IsCancellationRequested ||
+                    generation != Volatile.Read(ref _inventoryLoadGeneration) ||
+                    Volatile.Read(ref _disposed) != 0)
+                {
+                    return;
+                }
+
+                try
+                {
+                    await ProcessInventoryImageUrlAsync(url, generation, token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    LogImageFailureOnce(url, ex.Message);
+                }
+            }
+        }
+
+        private async Task ProcessInventoryImageUrlAsync(string url, int generation, CancellationToken token)
+        {
+            if (token.IsCancellationRequested ||
+                generation != Volatile.Read(ref _inventoryLoadGeneration) ||
+                Volatile.Read(ref _disposed) != 0)
+            {
+                return;
+            }
+
+            var loaded = false;
+            if (IsImageCached(url))
+            {
+                loaded = true;
+            }
+            else
+            {
+                Task<bool>? loadTask = null;
+                try
+                {
+                    loadTask = imageLoadTasks.GetOrAdd(url, u => LoadInventoryImageCoreAsync(u));
+                    loaded = await loadTask.ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    LogImageFailureOnce(url, ex.Message);
+                    loaded = false;
+                }
+                finally
+                {
+                    if (loadTask != null)
                     {
-                        return;
+                        ((ICollection<KeyValuePair<string, Task<bool>>>)imageLoadTasks)
+                            .Remove(new KeyValuePair<string, Task<bool>>(url, loadTask));
+                    }
+                }
+            }
+
+            if (!loaded ||
+                token.IsCancellationRequested ||
+                generation != Volatile.Read(ref _inventoryLoadGeneration) ||
+                Volatile.Read(ref _disposed) != 0)
+            {
+                return;
+            }
+
+            try
+            {
+                await ApplyLoadedImageToNodesAsync(url, generation).ConfigureAwait(false);
+            }
+            catch
+            {
+            }
+        }
+
+        private async Task<bool> LoadInventoryImageCoreAsync(string url)
+        {
+            if (IsImageCached(url))
+            {
+                return true;
+            }
+
+            await imageLoadSemaphore.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                if (IsImageCached(url))
+                {
+                    return true;
+                }
+
+                var bytes = await ImageHttpClient.GetByteArrayAsync(url).ConfigureAwait(false);
+                if (bytes.Length == 0)
+                {
+                    LogImageFailureOnce(url, "empty response");
+                    return false;
+                }
+
+                using var stream = new MemoryStream(bytes);
+                using var source = new Bitmap(stream);
+                using var image = new Bitmap(source, new Size(24, 24));
+
+                var added = await RunOnUiThreadBoolAsync(() =>
+                {
+                    if (Volatile.Read(ref _disposed) != 0)
+                    {
+                        return false;
                     }
 
-                    inventoryTreeView.BeginUpdate();
+                    var imageList = inventoryTreeImageList;
+                    if (imageList == null)
+                    {
+                        return false;
+                    }
+
+                    lock (imageListLock)
+                    {
+                        if (!imageList.Images.ContainsKey(url))
+                        {
+                            imageList.Images.Add(url, new Bitmap(image));
+                            _imageLastAccess[url] = ++imageAccessCounter;
+                            EvictImagesIfNeededLocked(imageList);
+                        }
+                        else
+                        {
+                            MarkImageAccessLocked(url);
+                        }
+                    }
+
+                    return true;
+                }).ConfigureAwait(false);
+
+                if (!added)
+                {
+                    return false;
+                }
+
+                MarkImageAccess(url);
+                return IsImageCached(url);
+            }
+            catch (Exception ex)
+            {
+                LogImageFailureOnce(url, ex.Message);
+                return false;
+            }
+            finally
+            {
+                imageLoadSemaphore.Release();
+            }
+        }
+
+        private Task<bool> ApplyLoadedImageToNodesAsync(string url, int generation)
+        {
+            return RunOnUiThreadBoolAsync(() =>
+            {
+                if (generation != Volatile.Read(ref _inventoryLoadGeneration) || IsDisposedOrDisposing())
+                {
+                    return false;
+                }
+
+                var tree = inventoryTreeView;
+                var imageList = inventoryTreeImageList;
+                if (tree == null || imageList == null || tree.IsDisposed || tree.Disposing)
+                {
+                    return false;
+                }
+
+                lock (imageListLock)
+                {
+                    if (!imageList.Images.ContainsKey(url))
+                    {
+                        return false;
+                    }
+
+                    MarkImageAccessLocked(url);
+                }
+
+                if (_nodesByImageUrl.TryGetValue(url, out var nodes) && nodes.Count > 0)
+                {
+                    tree.BeginUpdate();
                     try
                     {
-                        inventoryTreeView.Nodes.Clear();
-                        inventoryTreeView.Nodes.Add(new TreeNode(message));
+                        foreach (var node in nodes)
+                        {
+                            if (ReferenceEquals(node.TreeView, tree))
+                            {
+                                ApplyImageKey(node, url);
+                            }
+                        }
                     }
                     finally
                     {
-                        inventoryTreeView.EndUpdate();
+                        tree.EndUpdate();
                     }
-                });
+                }
+
+                return true;
+            });
+        }
+
+        private bool IsImageCached(string url)
+        {
+            var imageList = inventoryTreeImageList;
+            if (imageList == null)
+            {
+                return false;
+            }
+
+            lock (imageListLock)
+            {
+                return imageList.Images.ContainsKey(url);
+            }
+        }
+
+        private void MarkImageAccess(string url)
+        {
+            lock (imageListLock)
+            {
+                MarkImageAccessLocked(url);
+            }
+        }
+
+        private void MarkImageAccessLocked(string url)
+        {
+            _imageLastAccess[url] = ++imageAccessCounter;
+        }
+
+        private void EvictImagesIfNeededLocked(ImageList imageList)
+        {
+            if (imageList.Images.Count <= MaxImageCacheEntries)
+            {
+                return;
+            }
+
+            var candidates = new List<string>();
+            foreach (var rawKey in imageList.Images.Keys)
+            {
+                var key = rawKey as string;
+                if (string.IsNullOrEmpty(key))
+                {
+                    continue;
+                }
+
+                if (string.Equals(key, NoInventoryIconKey, StringComparison.Ordinal) ||
+                    referencedImageKeys.Contains(key))
+                {
+                    continue;
+                }
+
+                candidates.Add(key);
+            }
+
+            candidates.Sort((left, right) =>
+            {
+                var leftAccess = _imageLastAccess.TryGetValue(left, out var leftValue) ? leftValue : 0;
+                var rightAccess = _imageLastAccess.TryGetValue(right, out var rightValue) ? rightValue : 0;
+                return leftAccess.CompareTo(rightAccess);
+            });
+
+            foreach (var key in candidates)
+            {
+                if (imageList.Images.Count <= MaxImageCacheEntries)
+                {
+                    break;
+                }
+
+                imageList.Images.RemoveByKey(key);
+                _imageLastAccess.Remove(key);
+            }
+        }
+
+        private void LogImageFailureOnce(string url, string reason)
+        {
+            if (loggedImageFailures.TryAdd(url, 0))
+            {
+                TryAppendLog($"Inventory image failed ({url}): {reason}");
+            }
+        }
+
+        private string? GetInventoryImageKey(string? url)
+        {
+            if (string.IsNullOrWhiteSpace(url))
+            {
+                return null;
+            }
+
+            var imageList = inventoryTreeImageList;
+            if (imageList == null)
+            {
+                return null;
+            }
+
+            lock (imageListLock)
+            {
+                if (!imageList.Images.ContainsKey(url))
+                {
+                    return null;
+                }
+
+                MarkImageAccessLocked(url);
+                return url;
+            }
+        }
+
+        private void ShowInventoryMessageOnUi(string message)
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                return;
+            }
+
+            var tree = inventoryTreeView;
+            if (tree == null || tree.IsDisposed || tree.Disposing || tree.InvokeRequired)
+            {
+                return;
+            }
+
+            try
+            {
+                tree.BeginUpdate();
+                try
+                {
+                    tree.Nodes.Clear();
+                    var node = new TreeNode(message);
+                    ApplyImageKey(node, null);
+                    tree.Nodes.Add(node);
+                }
+                finally
+                {
+                    tree.EndUpdate();
+                }
             }
             catch
             {
@@ -850,38 +2479,90 @@ namespace TwitchDropsBot.WinForms
             }
         }
 
-        private bool TryRunOnUiThread(Action action)
+        private void InventorySearchBox_TextChanged(object? sender, EventArgs e)
         {
-            var tree = inventoryTreeView;
-            if (tree == null || tree.IsDisposed || tree.Disposing || !tree.IsHandleCreated)
-            {
-                return false;
-            }
-
             try
             {
-                if (tree.InvokeRequired)
+                if (!_initialized || IsDisposedOrDisposing())
                 {
-                    tree.Invoke(action);
-                }
-                else
-                {
-                    action();
+                    return;
                 }
 
-                return true;
+                var timer = searchDebounceTimer;
+                if (timer == null)
+                {
+                    ApplyInventoryFilterOnUi();
+                    return;
+                }
+
+                timer.Stop();
+                timer.Start();
             }
-            catch (ObjectDisposedException)
+            catch (Exception ex)
             {
-                return false;
+                TryAppendLog(ex.Message);
             }
-            catch (InvalidOperationException)
+        }
+
+        private void SearchDebounceTimer_Tick(object? sender, EventArgs e)
+        {
+            try
             {
-                return false;
+                searchDebounceTimer?.Stop();
+                ApplyInventoryFilterOnUi();
             }
-            catch (InvalidAsynchronousStateException)
+            catch (Exception ex)
             {
-                return false;
+                TryAppendLog(ex.Message);
+            }
+        }
+
+        private void InventoryFilterCombo_SelectedIndexChanged(object? sender, EventArgs e)
+        {
+            try
+            {
+                if (!_initialized || IsDisposedOrDisposing())
+                {
+                    return;
+                }
+
+                ApplyInventoryFilterOnUi();
+            }
+            catch (Exception ex)
+            {
+                TryAppendLog(ex.Message);
+            }
+        }
+
+        private void ExpandAllButton_Click(object? sender, EventArgs e)
+        {
+            try
+            {
+                var tree = inventoryTreeView;
+                if (tree != null && !tree.IsDisposed && !tree.Disposing)
+                {
+                    tree.ExpandAll();
+                }
+            }
+            catch (Exception ex)
+            {
+                TryAppendLog(ex.Message);
+            }
+        }
+
+        private void CollapseAllButton_Click(object? sender, EventArgs e)
+        {
+            try
+            {
+                var tree = inventoryTreeView;
+                if (tree != null && !tree.IsDisposed && !tree.Disposing)
+                {
+                    tree.CollapseAll();
+                }
+            }
+            catch (Exception ex)
+            {
+                TryAppendLog(ex.Message);
             }
         }
 
@@ -889,7 +2570,7 @@ namespace TwitchDropsBot.WinForms
         {
             try
             {
-                AppendLog(message);
+                EnqueueLogLine(message);
             }
             catch
             {
