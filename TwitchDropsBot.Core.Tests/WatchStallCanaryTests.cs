@@ -129,6 +129,36 @@ public class WatchStallCanaryTests
     }
 
     [Fact]
+    public void DropSwitch_WithLowerMinutes_DoesNotFireStallOnRealProgress()
+    {
+        var canary = new WatchStallCanary();
+        canary.RecordProgress(20, T0, "drop-a");
+
+        // The active drop changes: the new drop starts at 0, then progresses every minute.
+        canary.RecordProgress(0, T0, "drop-b");
+
+        for (var minute = 1; minute <= 18; minute++)
+        {
+            var now = T0.AddMinutes(minute);
+            canary.RecordProgress(minute, now, "drop-b");
+            Assert.Equal(WatchStallAction.None, canary.Evaluate(now));
+        }
+    }
+
+    [Fact]
+    public void DropSwitch_ResetsStallTimer_EvenWithoutProgressIncrease()
+    {
+        var canary = new WatchStallCanary();
+        canary.RecordProgress(10, T0, "drop-a");
+        var switchTime = T0.AddMinutes(11);
+
+        canary.RecordProgress(0, switchTime, "drop-b");
+
+        Assert.Equal(WatchStallAction.None, canary.Evaluate(switchTime.AddMinutes(11).AddSeconds(59)));
+        Assert.Equal(WatchStallAction.ResetSession, canary.Evaluate(switchTime.AddMinutes(12)));
+    }
+
+    [Fact]
     public void CustomThresholds_AreUsed()
     {
         var canary = new WatchStallCanary(TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(3));

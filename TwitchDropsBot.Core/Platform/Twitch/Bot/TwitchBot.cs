@@ -871,7 +871,7 @@ public class TwitchBot : BaseBot<TwitchUser>
 
         BotUser.CurrentMinutesWatched = minuteWatched;
         BotUser.RequiredMinutesWatched = requiredMinutesToWatch;
-        canary.RecordProgress(minuteWatched, DateTime.UtcNow);
+        canary.RecordProgress(minuteWatched, DateTime.UtcNow, dropCurrentSession.DropId);
 
         try
         {
@@ -903,7 +903,7 @@ public class TwitchBot : BaseBot<TwitchUser>
                 requiredMinutesToWatch = dropCurrentSession.RequiredMinutesWatched;
 
                 var now = DateTime.UtcNow;
-                canary.RecordProgress(minuteWatched, now);
+                canary.RecordProgress(minuteWatched, now, dropCurrentSession.DropId);
                 var stallAction = canary.Evaluate(now);
 
                 if (stallAction == WatchStallAction.ResetSession)
@@ -924,6 +924,7 @@ public class TwitchBot : BaseBot<TwitchUser>
                         requiredMinutesToWatch = dropCurrentSession.RequiredMinutesWatched;
                         BotUser.CurrentMinutesWatched = minuteWatched;
                         BotUser.RequiredMinutesWatched = requiredMinutesToWatch;
+                        canary.RecordProgress(minuteWatched, DateTime.UtcNow, dropCurrentSession.DropId);
                     }
 
                     await RefreshInventoryAsync(claimRewards: false);
@@ -1009,7 +1010,7 @@ public class TwitchBot : BaseBot<TwitchUser>
             );
         }
 
-        canary.RecordProgress(minuteWatched ?? 0, DateTime.UtcNow);
+        canary.RecordProgress(minuteWatched ?? 0, DateTime.UtcNow, dropCurrentRewardGroup.Id);
 
         try
         {
@@ -1035,7 +1036,7 @@ public class TwitchBot : BaseBot<TwitchUser>
                 BotUser.RequiredMinutesWatched = requiredMinutesToWatch;
 
                 var now = DateTime.UtcNow;
-                canary.RecordProgress(minuteWatched ?? 0, now);
+                canary.RecordProgress(minuteWatched ?? 0, now, dropCurrentRewardGroup.Id);
                 var stallAction = canary.Evaluate(now);
 
                 if (stallAction == WatchStallAction.ResetSession)
@@ -1054,6 +1055,7 @@ public class TwitchBot : BaseBot<TwitchUser>
                         requiredMinutesToWatch = dropCurrentRewardGroup.ProgressCriteria?.Requirements?.MinutesWatched ?? requiredMinutesToWatch;
                         BotUser.CurrentMinutesWatched = minuteWatched;
                         BotUser.RequiredMinutesWatched = requiredMinutesToWatch;
+                        canary.RecordProgress(minuteWatched ?? 0, DateTime.UtcNow, dropCurrentRewardGroup.Id);
                     }
 
                     await RefreshInventoryAsync(claimRewards: false);

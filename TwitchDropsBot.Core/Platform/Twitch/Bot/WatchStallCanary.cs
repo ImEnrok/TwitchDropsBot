@@ -17,6 +17,7 @@ public sealed class WatchStallCanary
     public static readonly TimeSpan DefaultSwitchThreshold = TimeSpan.FromMinutes(18);
 
     private int? _lastMinutes;
+    private string? _dropId;
     private DateTime _lastProgressUtc;
     private bool _resetFired;
     private bool _notified;
@@ -43,13 +44,25 @@ public sealed class WatchStallCanary
     }
 
     /// <summary>
-    /// Records the currently observed watched minutes. Increasing minutes reset the stall
-    /// episode and notification state; unchanged or lower values leave the timer running.
+    /// Records the currently observed watched minutes. Any change in minutes resets the stall
+    /// episode and notification state; unchanged minutes leave the timer running.
     /// </summary>
     public void RecordProgress(int minutes, DateTime utcNow)
+        => RecordProgress(minutes, utcNow, dropId: null);
+
+    /// <summary>
+    /// Records the currently observed watched minutes for the active drop/reward group. A change
+    /// of <paramref name="dropId"/> starts a new episode even when the new drop's minutes are
+    /// lower than the previous drop's minutes, and a lower value on a new drop is treated as a reset.
+    /// </summary>
+    public void RecordProgress(int minutes, DateTime utcNow, string? dropId)
     {
-        if (_lastMinutes is null || minutes > _lastMinutes.Value)
+        var dropChanged = _lastMinutes is not null &&
+                          !string.Equals(_dropId, dropId, StringComparison.Ordinal);
+
+        if (_lastMinutes is null || dropChanged || minutes != _lastMinutes.Value)
         {
+            _dropId = dropId;
             _lastMinutes = minutes;
             _lastProgressUtc = utcNow;
             _resetFired = false;
