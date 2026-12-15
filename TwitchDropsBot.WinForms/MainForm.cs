@@ -43,14 +43,23 @@ namespace TwitchDropsBot.WinForms
         private bool _suppressInitialShow;
         private bool _trayBalloonShown;
         private bool _notificationSubscribed;
+        private bool _startupAborted;
+        private bool _accountActionInProgress;
         private int _restoredSelectedTabIndex = -1;
         private System.Windows.Forms.Timer? _statusTimer;
         private string? _transientStatusText;
         private DateTime _transientStatusUntilUtc;
+        private TabPage? _placeholderTabPage;
+        private ContextMenuStrip? _disabledAccountsMenu;
+        private ToolTip? _accountToolTip;
 
         private Button _buttonSettings = null!;
         private Button _buttonOpenLogs = null!;
         private Button _buttonOpenConfig = null!;
+        private Button _buttonToggleAccount = null!;
+        private Button _buttonReloginAccount = null!;
+        private Button _buttonRemoveAccount = null!;
+        private Button _buttonEnableDisabled = null!;
         private StatusStrip _statusStrip = null!;
         private ToolStripStatusLabel _statusSummaryLabel = null!;
         private ToolStripStatusLabel _statusMessageLabel = null!;
@@ -76,6 +85,7 @@ namespace TwitchDropsBot.WinForms
             InitializeAdditionalUiControls();
             this.FormClosing += MainForm_FormClosing;
             this.FormClosed += MainForm_FormClosed;
+            this.Shown += MainForm_Shown;
             tabControl1.ControlRemoved += TabControl1_ControlRemoved;
             var uiVersion = TwitchDropsBot.Core.VersionHelper.GetUIVersion(Assembly.GetExecutingAssembly());
             var coreVersion = TwitchDropsBot.Core.VersionHelper.GetCoreVersion();
@@ -84,25 +94,34 @@ namespace TwitchDropsBot.WinForms
             this.UpdateStyles();
 
             var authDialogShown = false;
-            while (_botSettings.CurrentValue.TwitchSettings.TwitchUsers.Count == 0)
+            var startupSettings = _settingsManager.Read();
+            while ((startupSettings.TwitchSettings?.TwitchUsers?.Count ?? 0) == 0)
             {
                 _logger.LogInformation("No users found in the configuration file.");
                 _logger.LogInformation("Login process will start.");
 
-                using AuthDevice authDevice = new AuthDevice(_botSettings, _logger, _settingsManager);
+                var beforeAuth = SnapshotConfiguredUsers();
+                var addedUser = PromptForAccount(beforeAuth);
                 authDialogShown = true;
-                authDevice.ShowDialog();
-
-                if (authDevice.DialogResult == DialogResult.Cancel)
+                if (addedUser == null)
                 {
-                    Environment.Exit(1);
+                    _startupAborted = true;
+                    return;
                 }
+
+                startupSettings = _settingsManager.Read();
+                if ((startupSettings.TwitchSettings?.TwitchUsers?.Count ?? 0) == 0)
+                    break;
             }
 
             _suppressInitialShow = _launchArguments.StartMinimized && !authDialogShown;
 
-            foreach (TwitchUserSettings userSettings in _botSettings.CurrentValue.TwitchSettings.TwitchUsers)
+            var configuredUsers = _settingsManager.Read().TwitchSettings?.TwitchUsers ?? new List<TwitchUserSettings>();
+            foreach (TwitchUserSettings userSettings in configuredUsers)
             {
+                if (userSettings == null)
+                    continue;
+
                 if (!userSettings.Enabled)
                 {
                     _logger.LogInformation($"User {userSettings.Login} is not enabled, skipping...");
@@ -111,11 +130,11 @@ namespace TwitchDropsBot.WinForms
 
                 var twitchUser = _userFactory.CreateTwitchUser(userSettings, true);
                 _twitchUsers.Add(twitchUser);
-                _ = twitchUser.StartBot();
-
                 tabControl1.TabPages.Add(CreateTabPage(twitchUser));
+                _ = StartUserBotAsync(twitchUser);
             }
 
+            EnsurePlaceholderTabIfEmpty();
             ReloadSettingsUi();
             RestoreUiState();
             InitializeRuntimeUi();
@@ -163,9 +182,68 @@ namespace TwitchDropsBot.WinForms
             };
             _buttonOpenConfig.Click += buttonOpenConfig_Click;
 
+            _buttonToggleAccount = new Button
+            {
+                Anchor = AnchorStyles.Top | AnchorStyles.Left,
+                Location = new Point(6, 214),
+                Name = "buttonToggleAccount",
+                Size = new Size(122, 21),
+                TabIndex = 18,
+                Text = "Disable account",
+                UseVisualStyleBackColor = true
+            };
+            _buttonToggleAccount.Click += buttonToggleAccount_Click;
+
+            _buttonReloginAccount = new Button
+            {
+                Anchor = AnchorStyles.Top | AnchorStyles.Left,
+                Location = new Point(133, 214),
+                Name = "buttonReloginAccount",
+                Size = new Size(62, 21),
+                TabIndex = 19,
+                Text = "Re-login",
+                UseVisualStyleBackColor = true
+            };
+            _buttonReloginAccount.Click += buttonReloginAccount_Click;
+
+            _buttonRemoveAccount = new Button
+            {
+                Anchor = AnchorStyles.Top | AnchorStyles.Left,
+                Location = new Point(6, 237),
+                Name = "buttonRemoveAccount",
+                Size = new Size(122, 21),
+                TabIndex = 20,
+                Text = "Remove account",
+                UseVisualStyleBackColor = true
+            };
+            _buttonRemoveAccount.Click += buttonRemoveAccount_Click;
+
+            _buttonEnableDisabled = new Button
+            {
+                Anchor = AnchorStyles.Top | AnchorStyles.Left,
+                Location = new Point(133, 237),
+                Name = "buttonEnableDisabled",
+                Size = new Size(62, 21),
+                TabIndex = 21,
+                Text = "Enable...",
+                UseVisualStyleBackColor = true
+            };
+            _buttonEnableDisabled.Click += buttonEnableDisabled_Click;
+
+            _accountToolTip = new ToolTip(components);
+            _accountToolTip.SetToolTip(_buttonToggleAccount, "Stop and disable the selected account, or re-enable it.");
+            _accountToolTip.SetToolTip(_buttonReloginAccount, "Sign in again for the selected account.");
+            _accountToolTip.SetToolTip(_buttonRemoveAccount, "Remove the selected account from config.json.");
+            _accountToolTip.SetToolTip(_buttonEnableDisabled, "Enable a disabled account.");
+
             groupBox1.Controls.Add(_buttonSettings);
             groupBox1.Controls.Add(_buttonOpenLogs);
             groupBox1.Controls.Add(_buttonOpenConfig);
+            groupBox1.Controls.Add(_buttonToggleAccount);
+            groupBox1.Controls.Add(_buttonReloginAccount);
+            groupBox1.Controls.Add(_buttonRemoveAccount);
+            groupBox1.Controls.Add(_buttonEnableDisabled);
+            tabControl1.SelectedIndexChanged += TabControl1_SelectedIndexChanged;
 
             _statusSummaryLabel = new ToolStripStatusLabel
             {
@@ -233,6 +311,7 @@ namespace TwitchDropsBot.WinForms
             _statusTimer.Start();
 
             UpdateAggregateStatus();
+            UpdateAccountControlsState();
         }
 
         private void SubscribeNotificationEvents()
@@ -333,6 +412,8 @@ namespace TwitchDropsBot.WinForms
             {
                 _initializing = wasInitializing;
             }
+
+            UpdateAccountControlsState();
         }
 
         private void RefreshFavouriteGamesList(IEnumerable<string>? games)
@@ -938,6 +1019,24 @@ namespace TwitchDropsBot.WinForms
 
             try
             {
+                _disabledAccountsMenu?.Dispose();
+                _disabledAccountsMenu = null;
+            }
+            catch
+            {
+            }
+
+            try
+            {
+                _accountToolTip?.Dispose();
+                _accountToolTip = null;
+            }
+            catch
+            {
+            }
+
+            try
+            {
                 if (_statusTimer != null)
                 {
                     _statusTimer.Stop();
@@ -1012,8 +1111,23 @@ namespace TwitchDropsBot.WinForms
             }
         }
 
+        private void MainForm_Shown(object? sender, EventArgs e)
+        {
+            if (_startupAborted)
+            {
+                _exitRequested = true;
+                Close();
+            }
+        }
+
         private void MainForm_FormClosing(object? sender, FormClosingEventArgs e)
         {
+            if (_startupAborted)
+            {
+                _exitRequested = true;
+                return;
+            }
+
             try
             {
                 SaveUiState();
@@ -1247,25 +1361,490 @@ namespace TwitchDropsBot.WinForms
                 FavGameListBox.SelectedIndex = index + 1;
         }
 
-        private void buttonAddNewAccount_Click(object sender, EventArgs e)
+        private async void buttonAddNewAccount_Click(object? sender, EventArgs e)
         {
-            // Open auth device popup
-            AuthDevice authDevice = new AuthDevice(_botSettings, _logger, _settingsManager);
-            authDevice.ShowDialog();
+            await AddOrReloginAccountAsync();
+        }
 
-            if (authDevice.DialogResult == DialogResult.Cancel || authDevice.DialogResult == DialogResult.Abort)
+        private async void buttonReloginAccount_Click(object? sender, EventArgs e)
+        {
+            await AddOrReloginAccountAsync();
+        }
+
+        private async void buttonToggleAccount_Click(object? sender, EventArgs e)
+        {
+            await RunAccountActionAsync(ToggleSelectedAccountAsync);
+        }
+
+        private async void buttonRemoveAccount_Click(object? sender, EventArgs e)
+        {
+            await RunAccountActionAsync(RemoveSelectedAccountAsync);
+        }
+
+        private void buttonEnableDisabled_Click(object? sender, EventArgs e)
+        {
+            if (_accountActionInProgress)
+                return;
+
+            try
             {
-                authDevice.Dispose();
+                _disabledAccountsMenu?.Dispose();
+                _disabledAccountsMenu = null;
+
+                var menu = new ContextMenuStrip();
+                var disabledAccounts = TwitchAccountSettingsEditor.GetDisabled(_settingsManager.Read());
+                if (disabledAccounts.Count == 0)
+                {
+                    menu.Items.Add(new ToolStripMenuItem("No disabled accounts") { Enabled = false });
+                }
+                else
+                {
+                    foreach (var account in disabledAccounts)
+                    {
+                        var login = string.IsNullOrWhiteSpace(account.Login) ? account.Id : account.Login;
+                        var item = new ToolStripMenuItem($"Enable {login}");
+                        var target = account;
+                        item.Click += async (_, _) => await RunAccountActionAsync(() => EnableAccountAsync(target));
+                        menu.Items.Add(item);
+                    }
+                }
+
+                _disabledAccountsMenu = menu;
+                menu.Show(_buttonEnableDisabled, new Point(0, _buttonEnableDisabled.Height));
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogWarning(ex, "Unable to build disabled accounts menu");
+            }
+        }
+
+        private void TabControl1_SelectedIndexChanged(object? sender, EventArgs e)
+        {
+            UpdateAccountControlsState();
+        }
+
+        private TwitchUserSettings? PromptForAccount(IReadOnlyList<TwitchUserSettings> beforeAuth)
+        {
+            using var authDevice = new AuthDevice(_botSettings, _logger, _settingsManager);
+            var result = authDevice.ShowDialog(IsHandleCreated ? this : null);
+            if (result != DialogResult.OK)
+            {
+                // Cancel or Abort must not create or modify tabs.
+                return null;
+            }
+
+            if (authDevice.AddedUser != null)
+                return authDevice.AddedUser;
+
+            var afterAuth = SnapshotConfiguredUsers();
+            return TwitchAccountSettingsEditor.ResolveAuthenticatedUser(null, beforeAuth, afterAuth);
+        }
+
+        private async Task AddOrReloginAccountAsync()
+        {
+            if (_accountActionInProgress)
+                return;
+
+            var beforeAuth = SnapshotConfiguredUsers();
+            var addedUser = PromptForAccount(beforeAuth);
+            if (addedUser == null)
+            {
+                _logger.LogWarning("Authentication dialog closed without a resolved account");
                 return;
             }
 
-            // Create a bot for the new user
-            var userSettings = _botSettings.CurrentValue.TwitchSettings.TwitchUsers.Last();
-            var twitchUser = _userFactory.CreateTwitchUser(userSettings, true);
-            _twitchUsers.Add(twitchUser);
-            _ = twitchUser.StartBot();
+            if (string.IsNullOrWhiteSpace(addedUser.Id) && string.IsNullOrWhiteSpace(addedUser.Login))
+            {
+                _logger.LogWarning("Authentication completed without account identifiers");
+                SetTransientStatus("Unable to determine the signed-in account");
+                return;
+            }
 
-            tabControl1.TabPages.Add(CreateTabPage(twitchUser));
+            await RunAccountActionAsync(() => ApplyAuthenticatedUserAsync(addedUser));
+        }
+
+        private async Task ApplyAuthenticatedUserAsync(TwitchUserSettings authenticated)
+        {
+            var activeUser = FindActiveUser(authenticated.Id, authenticated.Login);
+            if (activeUser != null)
+            {
+                await StopUserAsync(activeUser);
+                RemoveUserTabAndFromList(activeUser);
+            }
+
+            var stored = FindConfiguredUser(authenticated.Id, authenticated.Login);
+            if (stored == null || !stored.Enabled)
+            {
+                _settingsManager.Update(settings =>
+                {
+                    var existing = TwitchAccountSettingsEditor.Find(settings, authenticated.Id, authenticated.Login);
+                    if (existing != null)
+                        existing.Enabled = true;
+                    else
+                        TwitchAccountSettingsEditor.Upsert(settings, authenticated);
+                });
+                stored = FindConfiguredUser(authenticated.Id, authenticated.Login) ?? authenticated;
+                stored.Enabled = true;
+            }
+
+            CreateUserSession(stored);
+            SetTransientStatus($"Signed in as {stored.Login}");
+        }
+
+        private async Task ToggleSelectedAccountAsync()
+        {
+            var activeTab = GetActiveUserTab();
+            if (activeTab == null)
+                return;
+
+            var user = activeTab.User;
+            var settings = FindConfiguredUser(user.Id, user.Login);
+            if (settings == null)
+            {
+                SetTransientStatus("Account was not found in configuration");
+                return;
+            }
+
+            if (settings.Enabled)
+                await DisableAccountAsync(user);
+            else
+                await EnableAccountAsync(settings);
+        }
+
+        private async Task DisableAccountAsync(TwitchUser user)
+        {
+            var updated = false;
+            _settingsManager.Update(settings =>
+            {
+                updated = TwitchAccountSettingsEditor.SetEnabled(settings, user.Id, user.Login, false);
+            });
+
+            if (!updated)
+            {
+                SetTransientStatus("Account was not found in configuration");
+                return;
+            }
+
+            await StopUserAsync(user);
+            RemoveUserTabAndFromList(user);
+            EnsurePlaceholderTabIfEmpty();
+            SetTransientStatus($"Disabled account {user.Login}");
+        }
+
+        private Task EnableAccountAsync(TwitchUserSettings target)
+        {
+            var updated = false;
+            _settingsManager.Update(settings =>
+            {
+                updated = TwitchAccountSettingsEditor.SetEnabled(settings, target.Id, target.Login, true);
+            });
+
+            if (!updated)
+            {
+                SetTransientStatus("Account was not found in configuration");
+                return Task.CompletedTask;
+            }
+
+            var fresh = FindConfiguredUser(target.Id, target.Login);
+            if (fresh == null || !fresh.Enabled)
+            {
+                SetTransientStatus("Unable to enable account");
+                return Task.CompletedTask;
+            }
+
+            if (FindActiveUser(fresh.Id, fresh.Login) != null)
+            {
+                SetTransientStatus($"Account {fresh.Login} is already active");
+                return Task.CompletedTask;
+            }
+
+            CreateUserSession(fresh);
+            SetTransientStatus($"Enabled account {fresh.Login}");
+            return Task.CompletedTask;
+        }
+
+        private async Task RemoveSelectedAccountAsync()
+        {
+            var activeTab = GetActiveUserTab();
+            if (activeTab == null)
+                return;
+
+            var user = activeTab.User;
+            var login = string.IsNullOrWhiteSpace(user.Login) ? user.Id : user.Login;
+
+            var confirmation = MessageBox.Show(
+                this,
+                $"Remove account \"{login}\"?\r\n\r\nThis removes the saved login and token from config.json. Log files on disk are not deleted.",
+                "Remove account",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning,
+                MessageBoxDefaultButton.Button2);
+            if (confirmation != DialogResult.Yes)
+                return;
+
+            await StopUserAsync(user);
+
+            try
+            {
+                _settingsManager.Update(settings =>
+                {
+                    TwitchAccountSettingsEditor.Remove(settings, user.Id, user.Login);
+                });
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogError(ex, "Unable to remove account from configuration");
+                MessageBox.Show(this, "The account was stopped but its configuration entry could not be removed.", "TwitchDropsBot", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+
+            RemoveUserTabAndFromList(user);
+            EnsurePlaceholderTabIfEmpty();
+            SetTransientStatus($"Removed account {login}");
+        }
+
+        private async Task RunAccountActionAsync(Func<Task> action)
+        {
+            if (_accountActionInProgress)
+                return;
+
+            _accountActionInProgress = true;
+            UpdateAccountControlsState();
+            try
+            {
+                await action();
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogError(ex, "Account action failed");
+                SetTransientStatus("Account action failed. Check logs for details.");
+            }
+            finally
+            {
+                _accountActionInProgress = false;
+                UpdateAccountControlsState();
+                UpdateAggregateStatus();
+            }
+        }
+
+        private TwitchUser CreateUserSession(TwitchUserSettings userSettings)
+        {
+            var twitchUser = _userFactory.CreateTwitchUser(userSettings, true);
+            var tabPage = CreateTabPage(twitchUser);
+            _twitchUsers.Add(twitchUser);
+            AddUserTabPage(tabPage);
+            _ = StartUserBotAsync(twitchUser);
+            return twitchUser;
+        }
+
+        private void AddUserTabPage(TabPage tabPage)
+        {
+            RemovePlaceholderTab();
+            tabControl1.TabPages.Add(tabPage);
+            try
+            {
+                tabControl1.SelectedTab = tabPage;
+            }
+            catch
+            {
+            }
+        }
+
+        private void RemoveTabPage(TabPage page)
+        {
+            try
+            {
+                if (tabControl1.TabPages.Contains(page))
+                    tabControl1.TabPages.Remove(page);
+                else
+                    DisposeTwitchUserTabForPage(page);
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogWarning(ex, "Unable to remove user tab");
+            }
+
+            try
+            {
+                if (!page.IsDisposed)
+                    page.Dispose();
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogDebug(ex, "Unable to dispose tab page");
+            }
+        }
+
+        private void RemoveUserTabAndFromList(TwitchUser user)
+        {
+            var match = _twitchUserTabs.FirstOrDefault(pair => ReferenceEquals(pair.Value.User, user));
+            if (match.Value != null)
+                RemoveTabPage(match.Key);
+
+            _twitchUsers.Remove(user);
+        }
+
+        private async Task StopUserAsync(TwitchUser user)
+        {
+            try
+            {
+                await user.StopAsync();
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogWarning(ex, "Error stopping bot for {Login}", user.Login);
+            }
+
+            try
+            {
+                user.Close();
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogWarning(ex, "Error closing bot resources for {Login}", user.Login);
+            }
+        }
+
+        private async Task StartUserBotAsync(TwitchUser twitchUser)
+        {
+            try
+            {
+                await twitchUser.StartBot();
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogError(ex, "Bot loop failed for {Login}", twitchUser.Login);
+            }
+        }
+
+        private void EnsurePlaceholderTabIfEmpty()
+        {
+            if (IsDisposed || Disposing)
+                return;
+            if (_twitchUserTabs.Count > 0)
+                return;
+
+            if (_placeholderTabPage != null && !_placeholderTabPage.IsDisposed)
+            {
+                if (!tabControl1.TabPages.Contains(_placeholderTabPage))
+                    tabControl1.TabPages.Add(_placeholderTabPage);
+                return;
+            }
+
+            var page = new TabPage("No accounts");
+            var label = new Label
+            {
+                Dock = DockStyle.Fill,
+                TextAlign = ContentAlignment.MiddleCenter,
+                Text = "No enabled accounts.\r\nUse \"Add new account\" to sign in or \"Enable...\" to re-enable a disabled account."
+            };
+            page.Controls.Add(label);
+            _placeholderTabPage = page;
+            tabControl1.TabPages.Add(page);
+        }
+
+        private void RemovePlaceholderTab()
+        {
+            if (_placeholderTabPage == null)
+                return;
+
+            var page = _placeholderTabPage;
+            _placeholderTabPage = null;
+            try
+            {
+                if (tabControl1.TabPages.Contains(page))
+                    tabControl1.TabPages.Remove(page);
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogDebug(ex, "Unable to remove placeholder tab");
+            }
+
+            try
+            {
+                if (!page.IsDisposed)
+                    page.Dispose();
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogDebug(ex, "Unable to dispose placeholder tab");
+            }
+        }
+
+        private void UpdateAccountControlsState()
+        {
+            if (IsDisposed || Disposing)
+                return;
+
+            try
+            {
+                var activeTab = GetActiveUserTab();
+                var busy = _accountActionInProgress;
+                if (activeTab == null)
+                {
+                    SetAccountButton(_buttonToggleAccount, false, "Disable account");
+                    SetAccountButton(_buttonReloginAccount, false, "Re-login");
+                    SetAccountButton(_buttonRemoveAccount, false, "Remove account");
+                }
+                else
+                {
+                    var settings = FindConfiguredUser(activeTab.User.Id, activeTab.User.Login);
+                    var enabled = settings?.Enabled ?? true;
+                    SetAccountButton(_buttonToggleAccount, !busy, enabled ? "Disable account" : "Enable account");
+                    SetAccountButton(_buttonReloginAccount, !busy, "Re-login");
+                    SetAccountButton(_buttonRemoveAccount, !busy, "Remove account");
+                }
+
+                var hasDisabledAccounts = TwitchAccountSettingsEditor.GetDisabled(_settingsManager.Read()).Count > 0;
+                SetAccountButton(_buttonEnableDisabled, !busy && hasDisabledAccounts, "Enable...");
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogDebug(ex, "Unable to update account controls");
+            }
+        }
+
+        private static void SetAccountButton(Button? button, bool enabled, string text)
+        {
+            if (button == null || button.IsDisposed || button.Disposing)
+                return;
+
+            if (button.Enabled != enabled)
+                button.Enabled = enabled;
+            if (!string.Equals(button.Text, text, StringComparison.Ordinal))
+                button.Text = text;
+        }
+
+        private TwitchUser? FindActiveUser(string? id, string? login)
+        {
+            return _twitchUsers.FirstOrDefault(user => TwitchAccountSettingsEditor.Matches(user.Id, user.Login, id, login));
+        }
+
+        private TwitchUserSettings? FindConfiguredUser(string? id, string? login)
+        {
+            try
+            {
+                return TwitchAccountSettingsEditor.Find(_settingsManager.Read(), id, login);
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogDebug(ex, "Unable to look up account settings");
+                return null;
+            }
+        }
+
+        private List<TwitchUserSettings> SnapshotConfiguredUsers()
+        {
+            try
+            {
+                return _settingsManager.Read().TwitchSettings?.TwitchUsers?
+                    .Where(user => user != null)
+                    .ToList() ?? new List<TwitchUserSettings>();
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogDebug(ex, "Unable to snapshot account settings");
+                return new List<TwitchUserSettings>();
+            }
         }
 
         private void buttonPutInTray_Click(object sender, EventArgs e)

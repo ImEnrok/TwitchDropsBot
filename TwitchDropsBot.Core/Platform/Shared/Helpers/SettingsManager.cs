@@ -68,6 +68,22 @@ public class SettingsManager
         }
     }
 
+    /// <summary>
+    /// Atomically reads, mutates and saves the settings under the manager lock so concurrent account changes do not race.
+    /// </summary>
+    public BotSettings Update(Action<BotSettings> mutate)
+    {
+        ArgumentNullException.ThrowIfNull(mutate);
+
+        lock (_lock)
+        {
+            var settings = Read();
+            mutate(settings);
+            Save(settings);
+            return settings;
+        }
+    }
+
     private static bool TryReadFile(string path, out BotSettings? settings, out string? json)
     {
         settings = null;

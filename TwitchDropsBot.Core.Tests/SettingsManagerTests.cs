@@ -459,4 +459,55 @@ public class SettingsManagerTests : IDisposable
         var defaultFlag = new TwitchGraphQlException("Op", new[] { "err" });
         Assert.False(defaultFlag.PersistedQueryNotFound);
     }
+
+    [Fact]
+    public void Update_ReadsMutatesAndPersistsUnderLock()
+    {
+        var manager = new SettingsManager(_configPath);
+        manager.Save(new BotSettings { WaitingSeconds = 100 });
+
+        var result = manager.Update(settings =>
+        {
+            settings.WaitingSeconds = 250;
+        });
+
+        Assert.Equal(250, result.WaitingSeconds);
+        Assert.Equal(250, manager.Read().WaitingSeconds);
+    }
+
+    [Fact]
+    public void Update_MutationThrows_DoesNotPersistPartialChanges()
+    {
+        var manager = new SettingsManager(_configPath);
+        manager.Save(new BotSettings { WaitingSeconds = 100 });
+
+        Assert.Throws<InvalidOperationException>(() => manager.Update(settings =>
+        {
+            settings.WaitingSeconds = 999;
+            throw new InvalidOperationException("boom");
+        }));
+
+        Assert.Equal(100, manager.Read().WaitingSeconds);
+    }
+
+    [Fact]
+    public async Task Update_ConcurrentUpdates_DoNotLoseAccounts()
+    {
+        var manager = new SettingsManager(_configPath);
+        var tasks = Enumerable.Range(0, 12).Select(i => Task.Run(() => manager.Update(settings =>
+        {
+            settings.TwitchSettings.TwitchUsers.Add(new TwitchUserSettings
+            {
+                Id = i.ToString(),
+                Login = "user" + i,
+                Enabled = true
+            });
+        })));
+
+        await Task.WhenAll(tasks);
+
+        var users = manager.Read().TwitchSettings.TwitchUsers;
+        Assert.Equal(12, users.Count);
+        Assert.Equal(12, users.Select(u => u.Id).Distinct().Count());
+    }
 }

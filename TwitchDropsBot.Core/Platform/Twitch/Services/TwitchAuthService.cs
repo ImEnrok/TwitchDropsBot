@@ -131,7 +131,8 @@ public class TwitchAuthService
         ILogger logger,
         CancellationToken? token = default,
         int expiresInSeconds = DefaultDeviceCodeLifetimeSeconds,
-        int initialIntervalSeconds = DefaultPollIntervalSeconds)
+        int initialIntervalSeconds = DefaultPollIntervalSeconds,
+        Action<DeviceTokenResponseKind>? onFailure = null)
     {
         var ct = token ?? CancellationToken.None;
         var lifetimeSeconds = expiresInSeconds > 0 ? expiresInSeconds : DefaultDeviceCodeLifetimeSeconds;
@@ -146,6 +147,7 @@ public class TwitchAuthService
             if (remaining <= TimeSpan.Zero)
             {
                 logger.LogWarning("Twitch device login timed out waiting for authorization.");
+                onFailure?.Invoke(DeviceTokenResponseKind.Expired);
                 return null;
             }
 
@@ -156,6 +158,7 @@ public class TwitchAuthService
             if (DateTimeOffset.UtcNow >= deadline)
             {
                 logger.LogWarning("Twitch device login timed out waiting for authorization.");
+                onFailure?.Invoke(DeviceTokenResponseKind.Expired);
                 return null;
             }
 
@@ -186,12 +189,15 @@ public class TwitchAuthService
                         break;
                     case DeviceTokenResponseKind.Expired:
                         logger.LogWarning("Twitch device login code expired.");
+                        onFailure?.Invoke(DeviceTokenResponseKind.Expired);
                         return null;
                     case DeviceTokenResponseKind.AccessDenied:
                         logger.LogWarning("Twitch device login was denied.");
+                        onFailure?.Invoke(DeviceTokenResponseKind.AccessDenied);
                         return null;
                     default:
                         logger.LogError("Twitch device login failed with an unexpected OAuth error response.");
+                        onFailure?.Invoke(DeviceTokenResponseKind.Error);
                         return null;
                 }
             }

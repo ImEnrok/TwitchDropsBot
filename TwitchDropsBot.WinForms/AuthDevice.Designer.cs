@@ -31,6 +31,7 @@
             linkLabel1 = new LinkLabel();
             AuthStatus = new Label();
             AuthCode = new Label();
+            buttonCancel = new Button();
             SuspendLayout();
             // 
             // linkLabel1
@@ -62,19 +63,34 @@
             AuthCode.TabIndex = 2;
             AuthCode.Text = "Code";
             // 
+            // buttonCancel
+            // 
+            buttonCancel.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
+            buttonCancel.Location = new Point(222, 160);
+            buttonCancel.Name = "buttonCancel";
+            buttonCancel.Size = new Size(75, 27);
+            buttonCancel.TabIndex = 3;
+            buttonCancel.Text = "Cancel";
+            buttonCancel.UseVisualStyleBackColor = true;
+            buttonCancel.Click += buttonCancel_Click;
+            // 
             // AuthDevice
             // 
             AutoScaleDimensions = new SizeF(7F, 15F);
             AutoScaleMode = AutoScaleMode.Font;
+            CancelButton = buttonCancel;
             ClientSize = new Size(309, 199);
+            Controls.Add(buttonCancel);
             Controls.Add(AuthCode);
             Controls.Add(AuthStatus);
             Controls.Add(linkLabel1);
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
+            MinimizeBox = false;
             Name = "AuthDevice";
             ShowInTaskbar = false;
-            Text = "AuthDevice";
+            StartPosition = FormStartPosition.CenterParent;
+            Text = "Twitch sign in";
             ResumeLayout(false);
             PerformLayout();
         }
@@ -84,5 +100,6 @@
         private LinkLabel linkLabel1;
         private Label AuthStatus;
         private Label AuthCode;
+        private Button buttonCancel;
     }
 }
