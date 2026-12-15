@@ -34,6 +34,7 @@ public class TwitchBot : BaseBot<TwitchUser>
     private IOptionsMonitor<BotSettings> _botSettings;
     private List<string> _gamesToCheck;
     private readonly Dictionary<string, DateTime> _failedRewardCodeModals = new();
+    private readonly ClaimConfirmationTracker _unconfirmedDropClaims = new();
     private readonly SemaphoreSlim _inventoryClaimLock = new(1, 1);
     private readonly SemaphoreSlim _inventorySnapshotLock = new(1, 1);
 
@@ -165,8 +166,7 @@ public class TwitchBot : BaseBot<TwitchUser>
         if (BotUser.OnlyConnectedAccounts)
         {
             thingsToWatch.RemoveAll(x =>
-                x is DropCampaign dropCampaign && !dropCampaign.Self.IsAccountConnected &&
-                dropCampaign.AccountLinkURL != "https://twitch.tv/");
+                x is DropCampaign dropCampaign && !dropCampaign.CanReceiveRewards());
         }
 
         if (BotUser.OnlyFavouriteGames)
@@ -1268,6 +1268,8 @@ public class TwitchBot : BaseBot<TwitchUser>
         return (null, null);
     }
 
+    private sealed record DropClaimAttempt(DropCampaign Campaign, TimeBasedDrop Drop, ClaimDropRewardsPayload? Payload);
+
     private async Task CheckForClaim(Inventory? inventory)
     {
         var plan = InventoryClaimPlanner.Create(inventory);
@@ -1278,6 +1280,8 @@ public class TwitchBot : BaseBot<TwitchUser>
                 "Skipped {count} time based drop(s) with missing claim state while checking claims",
                 plan.SkippedDropCount);
         }
+
+        var claimAttempts = new List<DropClaimAttempt>();
 
         // For every timebased drop, check if it is claimed
         foreach (var claimableDrop in plan.Drops)
@@ -1293,25 +1297,37 @@ public class TwitchBot : BaseBot<TwitchUser>
                 continue;
             }
 
+            // Twitch refuses claims for unlinked games; campaigns that need no link are claimed as usual.
+            if (!dropCampaignInProgress.CanReceiveRewards())
+            {
+                continue;
+            }
+
+            var dropInstanceId = dropSelf.DropInstanceID;
+            if (string.IsNullOrWhiteSpace(dropInstanceId))
+            {
+                continue;
+            }
+
+            if (_unconfirmedDropClaims.IsUnconfirmed(dropInstanceId))
+            {
+                continue;
+            }
+
             var benefit = timeBasedDrop.BenefitEdges?.FirstOrDefault()?.Benefit;
             var itemName = benefit?.Name ?? timeBasedDrop.Name ?? "Unknown item";
             var itemImage = benefit?.ImageAssetURL ?? dropCampaignInProgress.Game?.BoxArtUrl ?? string.Empty;
 
             try
             {
-                var claimed = await BotUser.TwitchRepository.ClaimDropAsync(dropSelf.DropInstanceID);
-                if (claimed)
-                {
-                    dropSelf.IsClaimed = true;
-                    var isLastDrop = dropCampaignInProgress.TimeBasedDrops
-                        ?.Where(d => d is not null)
-                        .All(d => d!.Self?.IsClaimed == true) ?? false;
-                    var gameName = dropCampaignInProgress.Game?.DisplayName ?? dropCampaignInProgress.Game?.Name ?? "Unknown Game";
-                    var uniqueKey = $"twitch-{BotUser.Login}-{dropCampaignInProgress.Id}";
-                    await NotificationService.SendClaimNotification(BotUser, gameName, dropCampaignInProgress.Name, itemName, itemImage, uniqueKey, isLastDrop: isLastDrop);
-                }
+                var payload = await BotUser.TwitchRepository.ClaimDropAsync(dropInstanceId);
+                claimAttempts.Add(new DropClaimAttempt(dropCampaignInProgress, timeBasedDrop, payload));
             }
             catch (OperationCanceledException) when (RunCancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (TwitchAuthExpiredException)
             {
                 throw;
             }
@@ -1325,6 +1341,11 @@ public class TwitchBot : BaseBot<TwitchUser>
             {
                 await Task.Delay(TimeSpan.FromSeconds(20), RunCancellationToken);
             }
+        }
+
+        if (claimAttempts.Count > 0)
+        {
+            await ConfirmDropClaimsAsync(claimAttempts);
         }
 
         foreach (var earnedDropReward in plan.EarnedRewards)
@@ -1358,7 +1379,7 @@ public class TwitchBot : BaseBot<TwitchUser>
             try
             {
                 var rewardCampaignCode = await BotUser.TwitchRepository.RewardCodeModal(campaign.Id, rewardId);
-                Logger.LogInformation("Code {Code} rewarded for {ItemName}", rewardCampaignCode.Value, item.Name);
+                Logger.LogInformation("Code rewarded for {ItemName}", item.Name);
 
                 var gameName = campaign.Game?.DisplayName ?? campaign.Game?.Name ?? "Unknown Game";
                 var itemName = item.Name ?? "Unknown Item";
@@ -1383,6 +1404,76 @@ public class TwitchBot : BaseBot<TwitchUser>
             {
                 await Task.Delay(TimeSpan.FromSeconds(5), RunCancellationToken);
             }
+        }
+    }
+
+    // Twitch can answer a claim without error and still not claim the drop (e.g. account not linked),
+    // so a claim only counts once the inventory shows the drop claimed, or gone with its fully claimed campaign.
+    private async Task ConfirmDropClaimsAsync(IReadOnlyList<DropClaimAttempt> claimAttempts)
+    {
+        RunCancellationToken.ThrowIfCancellationRequested();
+
+        Inventory? refreshedInventory = null;
+        try
+        {
+            refreshedInventory = await BotUser.TwitchRepository.FetchInventoryDropsAsync();
+        }
+        catch (OperationCanceledException) when (RunCancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (TwitchAuthExpiredException)
+        {
+            throw;
+        }
+        catch (Exception e)
+        {
+            Logger.LogError(e, "Failed to re-read inventory to confirm drop claims");
+        }
+
+        if (refreshedInventory is null)
+        {
+            Logger.LogWarning(
+                "Can't re-read the inventory, {ClaimCount} drop claim(s) will be retried next cycle",
+                claimAttempts.Count);
+            return;
+        }
+
+        foreach (var attempt in claimAttempts)
+        {
+            RunCancellationToken.ThrowIfCancellationRequested();
+
+            var dropCampaignInProgress = attempt.Campaign;
+            var timeBasedDrop = attempt.Drop;
+            var dropSelf = timeBasedDrop.Self;
+            if (dropSelf is null)
+            {
+                continue;
+            }
+
+            var benefit = timeBasedDrop.BenefitEdges?.FirstOrDefault()?.Benefit;
+            var itemName = benefit?.Name ?? timeBasedDrop.Name ?? "Unknown item";
+            var itemImage = benefit?.ImageAssetURL ?? dropCampaignInProgress.Game?.BoxArtUrl ?? string.Empty;
+            var dropInstanceId = dropSelf.DropInstanceID;
+
+            if (!ClaimConfirmation.IsDropClaimConfirmed(refreshedInventory, dropCampaignInProgress, timeBasedDrop))
+            {
+                _unconfirmedDropClaims.MarkUnconfirmed(dropInstanceId);
+                Logger.LogWarning(
+                    "Claim of {ItemName} for {CampaignName} was not confirmed (status {Status}, isUserAccountConnected {IsUserAccountConnected}). Skipping it for 8 hours.",
+                    itemName, dropCampaignInProgress.Name, attempt.Payload?.Status, attempt.Payload?.IsUserAccountConnected);
+                continue;
+            }
+
+            _unconfirmedDropClaims.MarkConfirmed(dropInstanceId);
+            dropSelf.IsClaimed = true;
+            var isLastDrop = dropCampaignInProgress.TimeBasedDrops
+                ?.Where(d => d is not null)
+                .All(d => d!.Self?.IsClaimed == true) ?? false;
+            var gameName = dropCampaignInProgress.Game?.DisplayName ?? dropCampaignInProgress.Game?.Name ?? "Unknown Game";
+            var uniqueKey = $"twitch-{BotUser.Login}-{dropCampaignInProgress.Id}";
+            Logger.LogInformation("Claimed {ItemName} for {CampaignName}", itemName, dropCampaignInProgress.Name);
+            await NotificationService.SendClaimNotification(BotUser, gameName, dropCampaignInProgress.Name, itemName, itemImage, uniqueKey, isLastDrop: isLastDrop);
         }
     }
 }

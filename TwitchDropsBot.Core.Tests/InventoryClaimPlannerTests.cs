@@ -60,13 +60,78 @@ public class InventoryClaimPlannerTests
     }
 
     [Fact]
-    public void Create_DisconnectedCampaign_SkipsCampaign()
+    public void Create_LinkedDisconnectedCampaign_SkipsCampaign()
     {
         var drop = new TimeBasedDrop
         {
             Self = new TimeBasedDropSelfEdge { IsClaimed = false, DropInstanceID = "instance-1" }
         };
         var campaign = CreateCampaign(false, drop);
+        campaign.AccountLinkURL = "https://www.twitch.tv/settings/connections";
+        var inventory = new Inventory
+        {
+            DropCampaignsInProgress = new List<DropCampaign> { campaign }
+        };
+
+        var plan = InventoryClaimPlanner.Create(inventory);
+
+        Assert.Empty(plan.Drops);
+        Assert.Equal(0, plan.SkippedDropCount);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("https://twitch.tv/")]
+    [InlineData("https://www.twitch.tv")]
+    public void Create_DisconnectedCampaignWithoutAccountLink_IsStillClaimable(string? accountLinkUrl)
+    {
+        var drop = new TimeBasedDrop
+        {
+            Self = new TimeBasedDropSelfEdge { IsClaimed = false, DropInstanceID = "instance-1" }
+        };
+        var campaign = CreateCampaign(false, drop);
+        campaign.AccountLinkURL = accountLinkUrl;
+        var inventory = new Inventory
+        {
+            DropCampaignsInProgress = new List<DropCampaign> { campaign }
+        };
+
+        var plan = InventoryClaimPlanner.Create(inventory);
+
+        var claimable = Assert.Single(plan.Drops);
+        Assert.Same(campaign, claimable.Campaign);
+        Assert.Same(drop, claimable.Drop);
+    }
+
+    [Fact]
+    public void Create_ConnectedCampaignWithAccountLink_IsClaimable()
+    {
+        var drop = new TimeBasedDrop
+        {
+            Self = new TimeBasedDropSelfEdge { IsClaimed = false, DropInstanceID = "instance-1" }
+        };
+        var campaign = CreateCampaign(true, drop);
+        campaign.AccountLinkURL = "https://www.twitch.tv/settings/connections";
+        var inventory = new Inventory
+        {
+            DropCampaignsInProgress = new List<DropCampaign> { campaign }
+        };
+
+        var plan = InventoryClaimPlanner.Create(inventory);
+
+        Assert.Single(plan.Drops);
+    }
+
+    [Fact]
+    public void Create_NullCampaignSelfWithAccountLink_SkipsCampaign()
+    {
+        var drop = new TimeBasedDrop
+        {
+            Self = new TimeBasedDropSelfEdge { IsClaimed = false, DropInstanceID = "instance-1" }
+        };
+        var campaign = CreateCampaign((bool?)null, drop);
+        campaign.AccountLinkURL = "https://www.twitch.tv/settings/connections";
         var inventory = new Inventory
         {
             DropCampaignsInProgress = new List<DropCampaign> { campaign }

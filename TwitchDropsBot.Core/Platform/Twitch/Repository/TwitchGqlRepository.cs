@@ -507,7 +507,7 @@ public class TwitchGqlRepository : BotRepository<TwitchUser>
         return null;
     }
 
-    public async Task<bool> ClaimDropAsync(string dropInstanceID)
+    public async Task<ClaimDropRewardsPayload?> ClaimDropAsync(string dropInstanceID)
     {
         var query = CreateQuery("DropsPage_ClaimDropRewards");
 
@@ -521,7 +521,7 @@ public class TwitchGqlRepository : BotRepository<TwitchUser>
 
         var resp = await DoGQLRequestAsync(query);
 
-        return resp != null;
+        return resp?.Data?.ClaimDropRewards;
     }
 
     public async Task<RewardCampaignCode> RewardCodeModal(string campaignId, string rewardId)

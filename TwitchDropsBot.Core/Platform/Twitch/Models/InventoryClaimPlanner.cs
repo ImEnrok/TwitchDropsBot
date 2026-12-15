@@ -48,7 +48,7 @@ public static class InventoryClaimPlanner
                     continue;
                 }
 
-                if (campaign.Self is not null && !campaign.Self.IsAccountConnected)
+                if (!campaign.CanReceiveRewards())
                 {
                     continue;
                 }
