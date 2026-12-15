@@ -30,9 +30,20 @@ namespace TwitchDropsBot.WinForms
             _logger = logger;
             _settingsManager = settingsManager;
             InitializeComponent();
+            ApplyLocalization();
             this.Load += AuthDevice_Load;
             this.FormClosing += AuthDevice_FormClosing;
             this.Disposed += AuthDevice_Disposed;
+        }
+
+        private static string L(string key, params object[] args) => LocalizationService.T(key, args);
+
+        private void ApplyLocalization()
+        {
+            Text = L("auth.title");
+            AuthStatus.Text = L("auth.status.waiting");
+            AuthCode.Text = L("auth.code.initial");
+            buttonCancel.Text = L("auth.cancel");
         }
 
         private void linkLabel1_LinkClicked(object? sender, LinkLabelLinkClickedEventArgs e)
@@ -40,7 +51,7 @@ namespace TwitchDropsBot.WinForms
             var userCode = code;
             if (string.IsNullOrWhiteSpace(userCode))
             {
-                SetStatus("Please wait until the code is ready.");
+                SetStatus(L("auth.status.codeNotReady"));
                 return;
             }
 
@@ -58,7 +69,7 @@ namespace TwitchDropsBot.WinForms
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Unable to open Twitch activation page.");
-                SetStatus("Unable to open the activation page in your browser.");
+                SetStatus(L("auth.status.openFailed"));
             }
         }
 
@@ -74,6 +85,7 @@ namespace TwitchDropsBot.WinForms
 
         private async void AuthDevice_Load(object? sender, EventArgs e)
         {
+            ThemeManager.Apply(this);
             if (_authStarted)
                 return;
             _authStarted = true;
@@ -98,7 +110,7 @@ namespace TwitchDropsBot.WinForms
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Twitch device login failed.");
-                SetStatus("An error occurred while signing in. Please try again.");
+                SetStatus(L("auth.error.generic"));
             }
         }
 
@@ -163,7 +175,7 @@ namespace TwitchDropsBot.WinForms
 
             if (string.IsNullOrWhiteSpace(deviceCode) || string.IsNullOrWhiteSpace(userCode))
             {
-                PostUi(() => SetStatus("Twitch did not return a device code. Please try again."));
+                PostUi(() => SetStatus(L("auth.error.noDeviceCode")));
                 return;
             }
 
@@ -173,9 +185,9 @@ namespace TwitchDropsBot.WinForms
 
             PostUi(() =>
             {
-                AuthCode.Text = $"Please enter the code: {code}";
+                AuthCode.Text = L("auth.code.enter", code);
                 AuthCode.TextAlign = ContentAlignment.MiddleCenter;
-                AuthStatus.Text = "Waiting for user to authenticate...";
+                AuthStatus.Text = L("auth.status.waiting");
                 linkLabel1.Text = activateUri;
             });
 
@@ -194,9 +206,9 @@ namespace TwitchDropsBot.WinForms
             {
                 var message = failureKind switch
                 {
-                    DeviceTokenResponseKind.Expired => "The login code expired. Please close this window and try again.",
-                    DeviceTokenResponseKind.AccessDenied => "Sign in was denied on Twitch. Please try again.",
-                    _ => "Twitch login failed. Please close this window and try again."
+                    DeviceTokenResponseKind.Expired => L("auth.error.expired"),
+                    DeviceTokenResponseKind.AccessDenied => L("auth.error.denied"),
+                    _ => L("auth.error.failed")
                 };
                 _logger.LogInformation("Twitch device login did not complete: {FailureKind}", failureKind);
                 PostUi(() => SetStatus(message));
@@ -206,7 +218,7 @@ namespace TwitchDropsBot.WinForms
             var secret = ReadString(tokenResponse.RootElement, "access_token");
             if (string.IsNullOrWhiteSpace(secret))
             {
-                PostUi(() => SetStatus("Twitch did not return an access token. Please try again."));
+                PostUi(() => SetStatus(L("auth.error.noToken")));
                 return;
             }
 
@@ -215,7 +227,7 @@ namespace TwitchDropsBot.WinForms
             CheckCancellation();
             if (string.IsNullOrWhiteSpace(user.Id))
             {
-                PostUi(() => SetStatus("Twitch did not return account details. Please try again."));
+                PostUi(() => SetStatus(L("auth.error.noUser")));
                 return;
             }
 
@@ -227,7 +239,7 @@ namespace TwitchDropsBot.WinForms
                 if (IsDisposed || Disposing)
                     return;
 
-                AuthStatus.Text = "Signed in successfully.";
+                AuthStatus.Text = L("auth.status.success");
                 DialogResult = DialogResult.OK;
                 Close();
             });

@@ -61,7 +61,11 @@ namespace TwitchDropsBot.WinForms
         private readonly List<AccountItem> _accounts = new();
         private string? _currentAccountKey;
         private bool _suppressAccountEvents;
+        private bool _suppressPreferenceEvents;
         private bool _testInProgress;
+        private ThemeMode _originalThemeMode;
+
+        private static string L(string key, params object[] args) => LocalizationService.T(key, args);
 
         public SettingsForm(SettingsManager settingsManager, NotificationService notificationService, ILogger? logger = null)
         {
@@ -73,6 +77,7 @@ namespace TwitchDropsBot.WinForms
             _settings.TwitchSettings ??= new TwitchSettings();
             _settings.TwitchSettings.TwitchUsers ??= new List<TwitchUserSettings>();
             _draft = SettingsDraft.FromSettings(_settings);
+            _originalThemeMode = ThemeManager.ParseMode(_settings.Theme);
 
             _errorProvider = new ErrorProvider(_components)
             {
@@ -84,9 +89,30 @@ namespace TwitchDropsBot.WinForms
             LoadDraftIntoUi();
         }
 
+        protected override void OnLoad(EventArgs e)
+        {
+            base.OnLoad(e);
+            ThemeManager.Apply(this);
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            base.OnFormClosed(e);
+            if (DialogResult != DialogResult.OK)
+            {
+                try
+                {
+                    ThemeManager.ApplyToOpenForms(_originalThemeMode);
+                }
+                catch
+                {
+                }
+            }
+        }
+
         private void InitializeLayout()
         {
-            Text = "Settings";
+            Text = L("settings.title");
             StartPosition = FormStartPosition.CenterParent;
             FormBorderStyle = FormBorderStyle.Sizable;
             MaximizeBox = false;
@@ -124,18 +150,19 @@ namespace TwitchDropsBot.WinForms
 
             _cancelButton = new Button
             {
-                Text = "Cancel",
+                Text = L("settings.button.cancel"),
                 AutoSize = true,
                 MinimumSize = new Size(90, 28)
             };
             _saveButton = new Button
             {
-                Text = "Save",
+                Text = L("settings.button.save"),
                 AutoSize = true,
                 MinimumSize = new Size(90, 28)
             };
             _cancelButton.Click += CancelButton_Click;
             _saveButton.Click += SaveButton_Click;
+            ThemeManager.SetAccent(_saveButton);
 
             buttonPanel.Controls.Add(_cancelButton);
             buttonPanel.Controls.Add(_saveButton);
@@ -247,29 +274,29 @@ namespace TwitchDropsBot.WinForms
             var layout = CreateRowsLayout();
 
             _webhookTextBox = new TextBox { Name = "webhookTextBox" };
-            AddRow(layout, "Discord webhook URL", _webhookTextBox);
+            AddRow(layout, L("settings.label.webhook"), _webhookTextBox);
 
             _telegramTokenTextBox = new TextBox { Name = "telegramTokenTextBox" };
-            AddRow(layout, "Telegram bot token", _telegramTokenTextBox);
+            AddRow(layout, L("settings.label.telegramToken"), _telegramTokenTextBox);
 
             _telegramChatIdTextBox = new TextBox { Name = "telegramChatIdTextBox" };
-            AddRow(layout, "Telegram chat ID", _telegramChatIdTextBox);
+            AddRow(layout, L("settings.label.telegramChatId"), _telegramChatIdTextBox);
 
             _genericWebhookUrlTextBox = new TextBox { Name = "genericWebhookUrlTextBox" };
-            AddRow(layout, "Generic webhook URL", _genericWebhookUrlTextBox);
+            AddRow(layout, L("settings.label.genericWebhook"), _genericWebhookUrlTextBox);
 
-            _condensedNotificationsCheckBox = new CheckBox { Text = "Condensed notifications" };
+            _condensedNotificationsCheckBox = new CheckBox { Text = L("settings.check.condensed") };
             AddCheckBoxRow(layout, _condensedNotificationsCheckBox);
 
             _testNotificationsButton = new Button
             {
-                Text = "Test notifications",
+                Text = L("settings.button.testNotifications"),
                 AutoSize = true
             };
             _testNotificationsButton.Click += TestNotificationsButton_Click;
             AddSpanRow(layout, _testNotificationsButton);
 
-            return CreateSectionGroup("Notifications", layout);
+            return CreateSectionGroup(L("settings.section.notifications"), layout);
         }
 
         private GroupBox BuildGeneralSection()
@@ -279,17 +306,17 @@ namespace TwitchDropsBot.WinForms
             _waitingSecondsNumeric = CreateNumeric(
                 (decimal)SettingsDraftValidator.MinWaitingSeconds,
                 (decimal)SettingsDraftValidator.MaxWaitingSeconds);
-            AddRow(layout, "Waiting seconds (30-3600)", _waitingSecondsNumeric, stretch: false);
+            AddRow(layout, L("settings.label.waitingSeconds"), _waitingSecondsNumeric, stretch: false);
 
             _attemptToWatchNumeric = CreateNumeric(
                 SettingsDraftValidator.MinAttemptToWatch,
                 SettingsDraftValidator.MaxAttemptToWatch);
-            AddRow(layout, "Attempt to watch (1-20)", _attemptToWatchNumeric, stretch: false);
+            AddRow(layout, L("settings.label.attemptToWatch"), _attemptToWatchNumeric, stretch: false);
 
             _logLevelNumeric = CreateNumeric(
                 SettingsDraftValidator.MinLogLevel,
                 SettingsDraftValidator.MaxLogLevel);
-            AddRow(layout, "Log level (0-2)", _logLevelNumeric, stretch: false);
+            AddRow(layout, L("settings.label.logLevel"), _logLevelNumeric, stretch: false);
 
             _themeCombo = new ComboBox
             {
@@ -297,8 +324,14 @@ namespace TwitchDropsBot.WinForms
                 Width = 160,
                 Anchor = AnchorStyles.Left
             };
-            _themeCombo.Items.AddRange(new object[] { "System", "Light", "Dark" });
-            AddRow(layout, "Theme", _themeCombo, stretch: false);
+            _themeCombo.Items.AddRange(new object[]
+            {
+                L("settings.theme.system"),
+                L("settings.theme.light"),
+                L("settings.theme.dark")
+            });
+            _themeCombo.SelectedIndexChanged += ThemeCombo_SelectedIndexChanged;
+            AddRow(layout, L("settings.label.theme"), _themeCombo, stretch: false);
 
             _languageCombo = new ComboBox
             {
@@ -306,32 +339,74 @@ namespace TwitchDropsBot.WinForms
                 Width = 160,
                 Anchor = AnchorStyles.Left
             };
-            _languageCombo.Items.AddRange(new object[] { "en", "ru" });
-            AddRow(layout, "Language", _languageCombo, stretch: false);
+            _languageCombo.Items.AddRange(new object[]
+            {
+                L("settings.language.english"),
+                L("settings.language.russian")
+            });
+            AddRow(layout, L("settings.label.language"), _languageCombo, stretch: false);
 
-            _minimizeInTrayCheckBox = new CheckBox { Text = "Put in tray on minimize" };
+            _minimizeInTrayCheckBox = new CheckBox { Text = L("settings.check.minimizeInTray") };
             AddCheckBoxRow(layout, _minimizeInTrayCheckBox);
 
-            _closeToTrayCheckBox = new CheckBox { Text = "Close to tray" };
+            _closeToTrayCheckBox = new CheckBox { Text = L("settings.check.closeToTray") };
             AddCheckBoxRow(layout, _closeToTrayCheckBox);
 
-            _onlyFavouriteGamesCheckBox = new CheckBox { Text = "Only favourite games" };
+            _onlyFavouriteGamesCheckBox = new CheckBox { Text = L("settings.check.onlyFavourite") };
             AddCheckBoxRow(layout, _onlyFavouriteGamesCheckBox);
 
-            _onlyConnectedAccountsCheckBox = new CheckBox { Text = "Only connected accounts" };
+            _onlyConnectedAccountsCheckBox = new CheckBox { Text = L("settings.check.onlyConnected") };
             AddCheckBoxRow(layout, _onlyConnectedAccountsCheckBox);
 
-            _checkForUpdatesCheckBox = new CheckBox { Text = "Check for updates on startup" };
+            _checkForUpdatesCheckBox = new CheckBox { Text = L("settings.check.checkForUpdates") };
             AddCheckBoxRow(layout, _checkForUpdatesCheckBox);
 
-            return CreateSectionGroup("General", layout);
+            return CreateSectionGroup(L("settings.section.general"), layout);
+        }
+
+        private void ThemeCombo_SelectedIndexChanged(object? sender, EventArgs e)
+        {
+            if (_suppressPreferenceEvents)
+            {
+                return;
+            }
+
+            try
+            {
+                var mode = ThemeModeForIndex(_themeCombo.SelectedIndex);
+                ThemeManager.ApplyToOpenForms(mode);
+                ThemeManager.Apply(this);
+            }
+            catch
+            {
+            }
+        }
+
+        private static ThemeMode ThemeModeForIndex(int index)
+        {
+            return index switch
+            {
+                1 => ThemeMode.Light,
+                2 => ThemeMode.Dark,
+                _ => ThemeMode.System
+            };
+        }
+
+        private static int IndexForThemeMode(string? value)
+        {
+            return SettingsDraftMapper.NormalizeTheme(value) switch
+            {
+                "Light" => 1,
+                "Dark" => 2,
+                _ => 0
+            };
         }
 
         private GroupBox BuildScheduleSection()
         {
             var layout = CreateRowsLayout();
 
-            _scheduleEnabledCheckBox = new CheckBox { Text = "Enable daily schedule" };
+            _scheduleEnabledCheckBox = new CheckBox { Text = L("settings.check.scheduleEnabled") };
             AddCheckBoxRow(layout, _scheduleEnabledCheckBox);
 
             _scheduleStartTextBox = new TextBox
@@ -342,7 +417,7 @@ namespace TwitchDropsBot.WinForms
                 PlaceholderText = "HH:mm",
                 Anchor = AnchorStyles.Left
             };
-            AddRow(layout, "Start time", _scheduleStartTextBox, stretch: false);
+            AddRow(layout, L("settings.label.startTime"), _scheduleStartTextBox, stretch: false);
 
             _scheduleEndTextBox = new TextBox
             {
@@ -352,17 +427,17 @@ namespace TwitchDropsBot.WinForms
                 PlaceholderText = "HH:mm",
                 Anchor = AnchorStyles.Left
             };
-            AddRow(layout, "End time", _scheduleEndTextBox, stretch: false);
+            AddRow(layout, L("settings.label.endTime"), _scheduleEndTextBox, stretch: false);
 
             var hint = new Label
             {
-                Text = "Use 24-hour HH:mm format, for example 08:00 and 23:00.",
+                Text = L("settings.hint.schedule"),
                 AutoSize = true,
                 ForeColor = SystemColors.GrayText
             };
             AddSpanRow(layout, hint);
 
-            return CreateSectionGroup("Schedule", layout);
+            return CreateSectionGroup(L("settings.section.schedule"), layout);
         }
 
         private GroupBox BuildAvoidGamesSection()
@@ -387,7 +462,7 @@ namespace TwitchDropsBot.WinForms
 
             _addAvoidGameButton = new Button
             {
-                Text = "Add",
+                Text = L("settings.button.add"),
                 AutoSize = true
             };
             _addAvoidGameButton.Click += AddAvoidGameButton_Click;
@@ -410,7 +485,7 @@ namespace TwitchDropsBot.WinForms
 
             _removeAvoidGameButton = new Button
             {
-                Text = "Remove selected",
+                Text = L("settings.button.removeSelected"),
                 AutoSize = true
             };
             _removeAvoidGameButton.Click += RemoveAvoidGameButton_Click;
@@ -418,13 +493,13 @@ namespace TwitchDropsBot.WinForms
 
             var hint = new Label
             {
-                Text = "Games listed here are skipped when choosing drops.",
+                Text = L("settings.hint.avoidedGames"),
                 AutoSize = true,
                 ForeColor = SystemColors.GrayText
             };
             AddSpanRow(layout, hint);
 
-            return CreateSectionGroup("Avoided games", layout);
+            return CreateSectionGroup(L("settings.section.avoidedGames"), layout);
         }
 
         private GroupBox BuildAccountsSection()
@@ -440,11 +515,11 @@ namespace TwitchDropsBot.WinForms
             };
             _accountsCombo.DisplayMember = nameof(AccountItem.Display);
             _accountsCombo.SelectedIndexChanged += AccountsCombo_SelectedIndexChanged;
-            AddRow(layout, "Account", _accountsCombo, stretch: false);
+            AddRow(layout, L("settings.label.account"), _accountsCombo, stretch: false);
 
             _noAccountsLabel = new Label
             {
-                Text = "No accounts configured.",
+                Text = L("settings.label.noAccounts"),
                 AutoSize = true,
                 ForeColor = SystemColors.GrayText
             };
@@ -458,23 +533,23 @@ namespace TwitchDropsBot.WinForms
                 ScrollBars = ScrollBars.Vertical,
                 Height = 90
             };
-            AddRow(layout, "Preferred channels", _preferredChannelsTextBox);
+            AddRow(layout, L("settings.label.preferredChannels"), _preferredChannelsTextBox);
 
             _manualChannelTextBox = new TextBox
             {
                 Name = "manualChannelTextBox"
             };
-            AddRow(layout, "Manual channel", _manualChannelTextBox);
+            AddRow(layout, L("settings.label.manualChannel"), _manualChannelTextBox);
 
             var hint = new Label
             {
-                Text = "Preferred channels can be separated by commas or new lines. Manual channel overrides automatic channel selection.",
+                Text = L("settings.hint.accounts"),
                 AutoSize = true,
                 ForeColor = SystemColors.GrayText
             };
             AddSpanRow(layout, hint);
 
-            return CreateSectionGroup("Account channel preferences", layout);
+            return CreateSectionGroup(L("settings.section.accounts"), layout);
         }
 
         private GroupBox BuildBackupSection()
@@ -493,7 +568,7 @@ namespace TwitchDropsBot.WinForms
             _exportProfileButton = new Button
             {
                 Name = "exportProfileButton",
-                Text = "Export profile (no secrets)",
+                Text = L("settings.button.exportProfile"),
                 AutoSize = true
             };
             _exportProfileButton.Click += ExportProfileButton_Click;
@@ -501,7 +576,7 @@ namespace TwitchDropsBot.WinForms
             _importProfileButton = new Button
             {
                 Name = "importProfileButton",
-                Text = "Import profile",
+                Text = L("settings.button.importProfile"),
                 AutoSize = true
             };
             _importProfileButton.Click += ImportProfileButton_Click;
@@ -509,7 +584,7 @@ namespace TwitchDropsBot.WinForms
             _fullBackupButton = new Button
             {
                 Name = "fullBackupButton",
-                Text = "Full backup (includes tokens)",
+                Text = L("settings.button.fullBackup"),
                 AutoSize = true
             };
             _fullBackupButton.Click += FullBackupButton_Click;
@@ -517,7 +592,7 @@ namespace TwitchDropsBot.WinForms
             _restoreFullBackupButton = new Button
             {
                 Name = "restoreFullBackupButton",
-                Text = "Restore full backup",
+                Text = L("settings.button.restoreFullBackup"),
                 AutoSize = true
             };
             _restoreFullBackupButton.Click += RestoreFullBackupButton_Click;
@@ -530,14 +605,14 @@ namespace TwitchDropsBot.WinForms
 
             var hint = new Label
             {
-                Text = "Profile export contains preferences only: no tokens, secret IDs or webhook URLs. A full backup contains all settings including secrets, so keep the file private.",
+                Text = L("settings.hint.backup"),
                 AutoSize = true,
                 MaximumSize = new Size(700, 0),
                 ForeColor = SystemColors.GrayText
             };
             AddSpanRow(layout, hint);
 
-            return CreateSectionGroup("Backup and restore", layout);
+            return CreateSectionGroup(L("settings.section.backup"), layout);
         }
 
         private void ExportProfileButton_Click(object? sender, EventArgs e)
@@ -546,7 +621,7 @@ namespace TwitchDropsBot.WinForms
             {
                 using var dialog = new SaveFileDialog
                 {
-                    Title = "Export profile",
+                    Title = L("settings.dialog.exportProfile"),
                     Filter = "JSON files (*.json)|*.json|All files (*.*)|*.*",
                     DefaultExt = "json",
                     AddExtension = true,
@@ -561,14 +636,14 @@ namespace TwitchDropsBot.WinForms
                 File.WriteAllText(dialog.FileName, json);
                 MessageBox.Show(
                     this,
-                    "Profile exported without tokens, secret IDs or webhook URLs.",
-                    "Export profile",
+                    L("settings.dialog.exportProfileDone"),
+                    L("settings.dialog.exportProfile"),
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Information);
             }
             catch (Exception ex)
             {
-                ShowBackupError("Export profile", ex);
+                ShowBackupError(L("settings.dialog.exportProfile"), ex);
             }
         }
 
@@ -578,7 +653,7 @@ namespace TwitchDropsBot.WinForms
             {
                 using var dialog = new OpenFileDialog
                 {
-                    Title = "Import profile",
+                    Title = L("settings.dialog.importProfile"),
                     Filter = "JSON files (*.json)|*.json|All files (*.*)|*.*",
                     CheckFileExists = true,
                     Multiselect = false,
@@ -589,12 +664,8 @@ namespace TwitchDropsBot.WinForms
 
                 var confirm = MessageBox.Show(
                     this,
-                    "Import profile?" + Environment.NewLine + Environment.NewLine +
-                    "Non-secret settings in this dialog will be overwritten from the profile and unsaved changes will be discarded. " +
-                    "Existing tokens and secrets are kept for matching accounts. New accounts are added disabled and local accounts not in the profile are kept." +
-                    Environment.NewLine + Environment.NewLine +
-                    "Restart the app after importing to apply all settings. Continue?",
-                    "Import profile",
+                    L("settings.dialog.importProfileConfirm"),
+                    L("settings.dialog.importProfile"),
                     MessageBoxButtons.YesNo,
                     MessageBoxIcon.Question);
                 if (confirm != DialogResult.Yes)
@@ -609,10 +680,8 @@ namespace TwitchDropsBot.WinForms
                 var kickCount = merged.KickSettings?.KickUsers?.Count ?? 0;
                 MessageBox.Show(
                     this,
-                    $"Profile imported ({twitchCount} Twitch account(s), {kickCount} Kick account(s)). New accounts stay disabled until their secrets are configured." +
-                    Environment.NewLine + Environment.NewLine +
-                    "Restart the app to apply all settings.",
-                    "Import profile",
+                    L("settings.dialog.importProfileDone", twitchCount, kickCount),
+                    L("settings.dialog.importProfile"),
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Information);
 
@@ -621,7 +690,7 @@ namespace TwitchDropsBot.WinForms
             }
             catch (Exception ex)
             {
-                ShowBackupError("Import profile", ex);
+                ShowBackupError(L("settings.dialog.importProfile"), ex);
             }
         }
 
@@ -631,9 +700,8 @@ namespace TwitchDropsBot.WinForms
             {
                 var warning = MessageBox.Show(
                     this,
-                    "A full backup contains tokens, secret IDs and webhook URLs in readable form." + Environment.NewLine + Environment.NewLine +
-                    "Keep the backup file private and delete it when it is no longer needed. Continue?",
-                    "Full backup",
+                    L("settings.dialog.fullBackupWarning"),
+                    L("settings.dialog.fullBackup"),
                     MessageBoxButtons.YesNo,
                     MessageBoxIcon.Warning);
                 if (warning != DialogResult.Yes)
@@ -641,7 +709,7 @@ namespace TwitchDropsBot.WinForms
 
                 using var dialog = new SaveFileDialog
                 {
-                    Title = "Full backup",
+                    Title = L("settings.dialog.fullBackup"),
                     Filter = "JSON files (*.json)|*.json|All files (*.*)|*.*",
                     DefaultExt = "json",
                     AddExtension = true,
@@ -656,14 +724,14 @@ namespace TwitchDropsBot.WinForms
                 File.WriteAllText(dialog.FileName, json);
                 MessageBox.Show(
                     this,
-                    "Full backup exported. The file contains secrets; store it securely.",
-                    "Full backup",
+                    L("settings.dialog.fullBackupDone"),
+                    L("settings.dialog.fullBackup"),
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Information);
             }
             catch (Exception ex)
             {
-                ShowBackupError("Full backup", ex);
+                ShowBackupError(L("settings.dialog.fullBackup"), ex);
             }
         }
 
@@ -673,7 +741,7 @@ namespace TwitchDropsBot.WinForms
             {
                 using var dialog = new OpenFileDialog
                 {
-                    Title = "Restore full backup",
+                    Title = L("settings.dialog.restoreFullBackup"),
                     Filter = "JSON files (*.json)|*.json|All files (*.*)|*.*",
                     CheckFileExists = true,
                     Multiselect = false,
@@ -684,11 +752,8 @@ namespace TwitchDropsBot.WinForms
 
                 var confirm = MessageBox.Show(
                     this,
-                    "Restore full backup?" + Environment.NewLine + Environment.NewLine +
-                    "This replaces ALL current settings, including tokens, secret IDs and webhook URLs, with the contents of the backup file. " +
-                    "Unsaved changes in this dialog will be discarded." + Environment.NewLine + Environment.NewLine +
-                    "Restart the app after restoring to apply all settings. Continue?",
-                    "Restore full backup",
+                    L("settings.dialog.restoreFullBackupConfirm"),
+                    L("settings.dialog.restoreFullBackup"),
                     MessageBoxButtons.YesNo,
                     MessageBoxIcon.Warning);
                 if (confirm != DialogResult.Yes)
@@ -700,8 +765,8 @@ namespace TwitchDropsBot.WinForms
 
                 MessageBox.Show(
                     this,
-                    "Full backup restored. Restart the app to apply all settings.",
-                    "Restore full backup",
+                    L("settings.dialog.restoreFullBackupDone"),
+                    L("settings.dialog.restoreFullBackup"),
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Information);
 
@@ -710,7 +775,7 @@ namespace TwitchDropsBot.WinForms
             }
             catch (Exception ex)
             {
-                ShowBackupError("Restore full backup", ex);
+                ShowBackupError(L("settings.dialog.restoreFullBackup"), ex);
             }
         }
 
@@ -720,7 +785,7 @@ namespace TwitchDropsBot.WinForms
             _logger?.LogError("Backup operation failed ({Operation}, {ErrorType}).", title, ex.GetType().Name);
             var message = ex is InvalidDataException
                 ? ex.Message
-                : "The operation failed. Details were written to the log.";
+                : L("settings.dialog.backupFailed");
             MessageBox.Show(
                 this,
                 message,
@@ -745,8 +810,18 @@ namespace TwitchDropsBot.WinForms
             _attemptToWatchNumeric.Value = Math.Clamp(_draft.AttemptToWatch, 1, 20);
             _logLevelNumeric.Value = Math.Clamp(_draft.LogLevel, 0, 2);
 
-            SelectComboValue(_themeCombo, SettingsDraftMapper.NormalizeTheme(_draft.Theme));
-            SelectComboValue(_languageCombo, SettingsDraftMapper.NormalizeLanguage(_draft.Language));
+            _suppressPreferenceEvents = true;
+            try
+            {
+                var themeIndex = IndexForThemeMode(_draft.Theme);
+                _themeCombo.SelectedIndex = themeIndex >= 0 && themeIndex < _themeCombo.Items.Count ? themeIndex : 0;
+                var languageIndex = string.Equals(SettingsDraftMapper.NormalizeLanguage(_draft.Language), "ru", StringComparison.Ordinal) ? 1 : 0;
+                _languageCombo.SelectedIndex = languageIndex < _languageCombo.Items.Count ? languageIndex : 0;
+            }
+            finally
+            {
+                _suppressPreferenceEvents = false;
+            }
 
             _minimizeInTrayCheckBox.Checked = _draft.MinimizeInTray;
             _closeToTrayCheckBox.Checked = _draft.CloseToTray;
@@ -793,12 +868,6 @@ namespace TwitchDropsBot.WinForms
             {
                 _suppressAccountEvents = false;
             }
-        }
-
-        private static void SelectComboValue(ComboBox combo, string value)
-        {
-            var index = combo.Items.IndexOf(value);
-            combo.SelectedIndex = index >= 0 ? index : 0;
         }
 
         private static decimal ToNumericValue(double value, double min, double max, decimal fallback)
@@ -917,8 +986,13 @@ namespace TwitchDropsBot.WinForms
                 CloseToTray = _closeToTrayCheckBox.Checked,
                 OnlyFavouriteGames = _onlyFavouriteGamesCheckBox.Checked,
                 OnlyConnectedAccounts = _onlyConnectedAccountsCheckBox.Checked,
-                Theme = _themeCombo.SelectedItem?.ToString() ?? "System",
-                Language = _languageCombo.SelectedItem?.ToString() ?? "en",
+                Theme = _themeCombo.SelectedIndex switch
+                {
+                    1 => "Light",
+                    2 => "Dark",
+                    _ => "System"
+                },
+                Language = _languageCombo.SelectedIndex == 1 ? "ru" : "en",
                 CheckForUpdatesOnStartup = _checkForUpdatesCheckBox.Checked,
                 ScheduleEnabled = _scheduleEnabledCheckBox.Checked,
                 ScheduleStart = _scheduleStartTextBox.Text,
@@ -941,16 +1015,17 @@ namespace TwitchDropsBot.WinForms
             Control? firstControl = null;
             foreach (var error in errors)
             {
+                var message = LocalizationService.ValidationMessage(error);
                 var control = GetControlForField(error.Field);
                 if (control == null)
                     continue;
                 _errorProvider.SetIconPadding(control, 3);
-                _errorProvider.SetError(control, error.Message);
+                _errorProvider.SetError(control, message);
                 firstControl ??= control;
             }
 
-            var message = string.Join(Environment.NewLine, errors.Select(error => "- " + error.Message));
-            MessageBox.Show(this, message, "Invalid settings", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            var messageText = string.Join(Environment.NewLine, errors.Select(error => "- " + LocalizationService.ValidationMessage(error)));
+            MessageBox.Show(this, messageText, L("settings.validation.title"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
             firstControl?.Focus();
             return false;
         }
@@ -993,8 +1068,8 @@ namespace TwitchDropsBot.WinForms
                 _logger?.LogError(ex, "Unable to save settings");
                 MessageBox.Show(
                     this,
-                    "Unable to save settings. Details were written to the log.",
-                    "Settings",
+                    L("settings.save.error"),
+                    L("settings.title"),
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Error);
             }
@@ -1030,18 +1105,41 @@ namespace TwitchDropsBot.WinForms
                     if (IsDisposed || Disposing)
                         return;
 
-                    var lines = new List<string> { result.Summary };
+                    var lines = new List<string>();
+                    var summary = result.Summary;
+                    if (LocalizationService.IsRussian)
+                    {
+                        if (result.Channels.Count == 0)
+                        {
+                            summary = L("settings.test.noChannels");
+                        }
+                        else if (result.Success)
+                        {
+                            summary = L("settings.test.sent", string.Join(", ", result.Channels.Select(channel => channel.Channel)));
+                        }
+                        else
+                        {
+                            var failedChannels = result.Channels.Where(channel => !channel.Success).Select(channel => channel.Channel).ToList();
+                            summary = L("settings.test.failed", string.Join(", ", failedChannels));
+                        }
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(summary))
+                    {
+                        lines.Add(summary);
+                    }
+
                     foreach (var channel in result.Channels)
                     {
                         lines.Add(channel.Success
-                            ? $"{channel.Channel}: OK"
-                            : $"{channel.Channel}: failed - {channel.Error}");
+                            ? L("settings.test.channelOk", channel.Channel)
+                            : L("settings.test.channelFailed", channel.Channel, channel.Error ?? string.Empty));
                     }
 
                     MessageBox.Show(
                         this,
                         string.Join(Environment.NewLine, lines),
-                        result.Success ? "Test notification" : "Test notification failed",
+                        result.Success ? L("settings.test.title") : L("settings.test.titleFailed"),
                         MessageBoxButtons.OK,
                         result.Success ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
                 }
@@ -1064,8 +1162,8 @@ namespace TwitchDropsBot.WinForms
                     _testNotificationsButton.Enabled = true;
                     MessageBox.Show(
                         this,
-                        "Unable to send test notification. Details were written to the log.",
-                        "Test notification",
+                        L("settings.test.error"),
+                        L("settings.test.title"),
                         MessageBoxButtons.OK,
                         MessageBoxIcon.Error);
                 }

@@ -3,7 +3,8 @@ namespace TwitchDropsBot.Core.Platform.Twitch.Models;
 public enum InventoryViewSection
 {
     InProgress,
-    Earned
+    Earned,
+    GameEvents
 }
 
 public sealed class InventoryViewItem
@@ -46,8 +47,21 @@ public static class InventoryViewBuilder
         var items = new List<InventoryViewItem>();
         AddInProgressItems(inventory, items);
         AddEarnedItems(inventory, campaignNames, items);
+        AddGameEventItems(inventory, items);
 
-        return items
+        var seenIds = new HashSet<string>(StringComparer.Ordinal);
+        var dedupedItems = new List<InventoryViewItem>(items.Count);
+        foreach (var item in items)
+        {
+            if (item.Id.Length > 0 && !seenIds.Add(item.Id))
+            {
+                continue;
+            }
+
+            dedupedItems.Add(item);
+        }
+
+        return dedupedItems
             .OrderBy(item => item.Section)
             .ThenBy(item => item.GameName, NameComparer)
             .ThenBy(item => item.CampaignName, NameComparer)
@@ -199,8 +213,6 @@ public static class InventoryViewBuilder
         IReadOnlyDictionary<string, string>? campaignNames,
         List<InventoryViewItem> items)
     {
-        var earnedItems = new List<InventoryViewItem>();
-
         var earnedEdges = inventory.EarnedDropRewards?.Edges;
         if (earnedEdges is not null)
         {
@@ -229,7 +241,7 @@ public static class InventoryViewBuilder
                 var gameImageUrl = FirstNonEmpty(game?.BoxArtUrl);
                 var isClaimed = string.Equals(node.Status, "CLAIMED", StringComparison.OrdinalIgnoreCase);
 
-                earnedItems.Add(new InventoryViewItem
+                items.Add(new InventoryViewItem
                 {
                     Id = FirstNonEmpty(node.Id) ?? string.Empty,
                     Name = FirstNonEmpty(node.Item?.Name) ?? "Unknown reward",
@@ -247,48 +259,42 @@ public static class InventoryViewBuilder
                 });
             }
         }
+    }
 
+    private static void AddGameEventItems(Inventory inventory, List<InventoryViewItem> items)
+    {
         var gameEventEdges = inventory.GameEventDropsConnection?.Edges;
-        if (gameEventEdges is not null)
+        if (gameEventEdges is null)
         {
-            foreach (var edge in gameEventEdges)
-            {
-                var node = edge?.Node;
-                if (node is null)
-                {
-                    continue;
-                }
-
-                var status = node.IsConnected ? "Connected" : "Not connected";
-                if (node.TotalCount > 1)
-                {
-                    status += $" x{node.TotalCount}";
-                }
-
-                earnedItems.Add(new InventoryViewItem
-                {
-                    Id = FirstNonEmpty(node.Id) ?? string.Empty,
-                    Name = FirstNonEmpty(node.Name) ?? "Unknown reward",
-                    GameName = "Inventory",
-                    CampaignName = "Game event drops",
-                    IsCampaignLevel = false,
-                    Section = InventoryViewSection.Earned,
-                    LastAwardedAt = node.LastAwardedAt == default ? null : node.LastAwardedAt,
-                    ImageUrl = FirstNonEmpty(node.ImageURL),
-                    StatusText = status
-                });
-            }
+            return;
         }
 
-        var seenIds = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var item in earnedItems)
+        foreach (var edge in gameEventEdges)
         {
-            if (item.Id.Length > 0 && !seenIds.Add(item.Id))
+            var node = edge?.Node;
+            if (node is null)
             {
                 continue;
             }
 
-            items.Add(item);
+            var status = node.IsConnected ? "Connected" : "Not connected";
+            if (node.TotalCount > 1)
+            {
+                status += $" x{node.TotalCount}";
+            }
+
+            items.Add(new InventoryViewItem
+            {
+                Id = FirstNonEmpty(node.Id) ?? string.Empty,
+                Name = FirstNonEmpty(node.Name) ?? "Unknown reward",
+                GameName = "Game events",
+                CampaignName = "Game event drops",
+                IsCampaignLevel = false,
+                Section = InventoryViewSection.GameEvents,
+                LastAwardedAt = node.LastAwardedAt == default ? null : node.LastAwardedAt,
+                ImageUrl = FirstNonEmpty(node.ImageURL),
+                StatusText = status
+            });
         }
     }
 

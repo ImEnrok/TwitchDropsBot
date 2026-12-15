@@ -50,6 +50,7 @@ namespace TwitchDropsBot.WinForms
         private string? _transientStatusText;
         private DateTime _transientStatusUntilUtc;
         private TabPage? _placeholderTabPage;
+        private Label? _placeholderLabel;
         private ContextMenuStrip? _disabledAccountsMenu;
         private ToolTip? _accountToolTip;
 
@@ -80,6 +81,17 @@ namespace TwitchDropsBot.WinForms
             _notificationService = notificationService;
             _launchArguments = launchArguments ?? new LaunchArguments(false);
             _uiStateStore = new UiStateStore(ConfigPathHelper.GetUiStateFilePath());
+
+            try
+            {
+                var initialSettings = _settingsManager.Read();
+                LocalizationService.SetLanguage(initialSettings.Language);
+                ThemeManager.ApplyTheme(ThemeManager.ParseMode(initialSettings.Theme));
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogDebug(ex, "Unable to apply startup preferences");
+            }
 
             InitializeComponent();
             InitializeAdditionalUiControls();
@@ -138,10 +150,133 @@ namespace TwitchDropsBot.WinForms
             ReloadSettingsUi();
             RestoreUiState();
             InitializeRuntimeUi();
+            ApplyLocalization();
 
 #if DEBUG
             AllocConsole();
 #endif
+        }
+
+        private static string L(string key, params object[] args) => LocalizationService.T(key, args);
+
+        protected override void OnLoad(EventArgs e)
+        {
+            base.OnLoad(e);
+            ApplyThemeFromSettings();
+            ApplyLocalizationFromSettings();
+        }
+
+        /// <summary>
+        /// Re-reads the theme setting and restyles the main window, open tabs and tray menu.
+        /// </summary>
+        public void ApplyThemeFromSettings()
+        {
+            try
+            {
+                var settings = _settingsManager.Read();
+                ThemeManager.ApplyTheme(ThemeManager.ParseMode(settings.Theme));
+                ThemeManager.Apply(this);
+                ThemeManager.ApplyToolStrip(contextMenuStrip1);
+                if (_statusErrorLabel != null && !_statusErrorLabel.IsDisposed)
+                {
+                    _statusErrorLabel.ForeColor = ThemeManager.ErrorColor;
+                }
+
+                foreach (var tab in _twitchUserTabs.Values.ToList())
+                {
+                    if (tab != null && !tab.IsDisposed && !tab.Disposing)
+                    {
+                        tab.ApplyAppearance();
+                    }
+                }
+
+                RebuildTrayMenu();
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogDebug(ex, "Unable to apply theme");
+            }
+        }
+
+        /// <summary>
+        /// Re-reads the language setting and updates the main window, open tabs and tray menu.
+        /// </summary>
+        public void ApplyLocalizationFromSettings()
+        {
+            try
+            {
+                var settings = _settingsManager.Read();
+                LocalizationService.SetLanguage(settings.Language);
+                ApplyLocalization();
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogDebug(ex, "Unable to apply localization");
+            }
+        }
+
+        private void ApplyLocalization()
+        {
+            try
+            {
+                groupBox1.Text = L("main.group.settings");
+                checkBoxFavourite.Text = L("main.check.onlyFavourite");
+                checkBoxStartup.Text = L("main.check.startup");
+                checkBoxMinimizeInTray.Text = L("main.check.minimizeInTray");
+                checkBoxConnectedAccounts.Text = L("main.check.onlyConnected");
+                buttonUp.Text = L("main.button.up");
+                buttonDown.Text = L("main.button.down");
+                buttonAdd.Text = L("main.button.add");
+                buttonDelete.Text = L("main.button.delete");
+                buttonAddNewAccount.Text = L("main.button.addNewAccount");
+                buttonPutInTray.Text = L("main.button.putInTray");
+
+                _buttonSettings.Text = L("main.button.settings");
+                _buttonOpenLogs.Text = L("main.button.openLogs");
+                _buttonOpenConfig.Text = L("main.button.openConfig");
+                _buttonReloginAccount.Text = L("main.button.relogin");
+                _buttonRemoveAccount.Text = L("main.button.removeAccount");
+                _buttonEnableDisabled.Text = L("main.button.enable");
+
+                if (_accountToolTip != null)
+                {
+                    _accountToolTip.SetToolTip(_buttonToggleAccount, L("main.tooltip.toggleAccount"));
+                    _accountToolTip.SetToolTip(_buttonReloginAccount, L("main.tooltip.relogin"));
+                    _accountToolTip.SetToolTip(_buttonRemoveAccount, L("main.tooltip.removeAccount"));
+                    _accountToolTip.SetToolTip(_buttonEnableDisabled, L("main.tooltip.enableDisabled"));
+                }
+
+                if (notifyIcon1 != null)
+                {
+                    notifyIcon1.BalloonTipTitle = L("app.title");
+                    notifyIcon1.BalloonTipText = L("main.tray.balloonText");
+                }
+
+                if (_placeholderTabPage != null && !_placeholderTabPage.IsDisposed)
+                {
+                    _placeholderTabPage.Text = L("main.placeholder.tab");
+                    if (_placeholderLabel != null && !_placeholderLabel.IsDisposed)
+                    {
+                        _placeholderLabel.Text = L("main.placeholder.text");
+                    }
+                }
+
+                UpdateAccountControlsState();
+                UpdateAggregateStatus();
+                foreach (var tab in _twitchUserTabs.Values.ToList())
+                {
+                    if (tab != null && !tab.IsDisposed && !tab.Disposing)
+                    {
+                        tab.RefreshLocalization();
+                    }
+                }
+
+                RebuildTrayMenu();
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogDebug(ex, "Unable to localize main window");
+            }
         }
 
         private void InitializeAdditionalUiControls()
@@ -153,7 +288,7 @@ namespace TwitchDropsBot.WinForms
                 Name = "buttonSettings",
                 Size = new Size(189, 23),
                 TabIndex = 15,
-                Text = "Settings...",
+                Text = L("main.button.settings"),
                 UseVisualStyleBackColor = true
             };
             _buttonSettings.Click += buttonSettings_Click;
@@ -165,7 +300,7 @@ namespace TwitchDropsBot.WinForms
                 Name = "buttonOpenLogs",
                 Size = new Size(189, 23),
                 TabIndex = 16,
-                Text = "Open logs folder",
+                Text = L("main.button.openLogs"),
                 UseVisualStyleBackColor = true
             };
             _buttonOpenLogs.Click += buttonOpenLogs_Click;
@@ -177,7 +312,7 @@ namespace TwitchDropsBot.WinForms
                 Name = "buttonOpenConfig",
                 Size = new Size(189, 23),
                 TabIndex = 17,
-                Text = "Open config folder",
+                Text = L("main.button.openConfig"),
                 UseVisualStyleBackColor = true
             };
             _buttonOpenConfig.Click += buttonOpenConfig_Click;
@@ -189,7 +324,7 @@ namespace TwitchDropsBot.WinForms
                 Name = "buttonToggleAccount",
                 Size = new Size(122, 21),
                 TabIndex = 18,
-                Text = "Disable account",
+                Text = L("main.button.toggleAccount"),
                 UseVisualStyleBackColor = true
             };
             _buttonToggleAccount.Click += buttonToggleAccount_Click;
@@ -201,7 +336,7 @@ namespace TwitchDropsBot.WinForms
                 Name = "buttonReloginAccount",
                 Size = new Size(62, 21),
                 TabIndex = 19,
-                Text = "Re-login",
+                Text = L("main.button.relogin"),
                 UseVisualStyleBackColor = true
             };
             _buttonReloginAccount.Click += buttonReloginAccount_Click;
@@ -213,7 +348,7 @@ namespace TwitchDropsBot.WinForms
                 Name = "buttonRemoveAccount",
                 Size = new Size(122, 21),
                 TabIndex = 20,
-                Text = "Remove account",
+                Text = L("main.button.removeAccount"),
                 UseVisualStyleBackColor = true
             };
             _buttonRemoveAccount.Click += buttonRemoveAccount_Click;
@@ -225,16 +360,16 @@ namespace TwitchDropsBot.WinForms
                 Name = "buttonEnableDisabled",
                 Size = new Size(62, 21),
                 TabIndex = 21,
-                Text = "Enable...",
+                Text = L("main.button.enable"),
                 UseVisualStyleBackColor = true
             };
             _buttonEnableDisabled.Click += buttonEnableDisabled_Click;
 
             _accountToolTip = new ToolTip(components);
-            _accountToolTip.SetToolTip(_buttonToggleAccount, "Stop and disable the selected account, or re-enable it.");
-            _accountToolTip.SetToolTip(_buttonReloginAccount, "Sign in again for the selected account.");
-            _accountToolTip.SetToolTip(_buttonRemoveAccount, "Remove the selected account from config.json.");
-            _accountToolTip.SetToolTip(_buttonEnableDisabled, "Enable a disabled account.");
+            _accountToolTip.SetToolTip(_buttonToggleAccount, L("main.tooltip.toggleAccount"));
+            _accountToolTip.SetToolTip(_buttonReloginAccount, L("main.tooltip.relogin"));
+            _accountToolTip.SetToolTip(_buttonRemoveAccount, L("main.tooltip.removeAccount"));
+            _accountToolTip.SetToolTip(_buttonEnableDisabled, L("main.tooltip.enableDisabled"));
 
             groupBox1.Controls.Add(_buttonSettings);
             groupBox1.Controls.Add(_buttonOpenLogs);
@@ -248,7 +383,7 @@ namespace TwitchDropsBot.WinForms
             _statusSummaryLabel = new ToolStripStatusLabel
             {
                 Name = "statusSummaryLabel",
-                Text = "No accounts",
+                Text = L("main.status.noAccounts"),
                 AutoSize = true
             };
             _statusMessageLabel = new ToolStripStatusLabel
@@ -296,8 +431,8 @@ namespace TwitchDropsBot.WinForms
 
         private void InitializeRuntimeUi()
         {
-            notifyIcon1.BalloonTipTitle = "TwitchDropsBot";
-            notifyIcon1.BalloonTipText = "The application has been put in the tray";
+            notifyIcon1.BalloonTipTitle = L("app.title");
+            notifyIcon1.BalloonTipText = L("main.tray.balloonText");
             notifyIcon1.BalloonTipClicked += notifyIcon1_BalloonTipClicked;
             notifyIcon1.MouseDoubleClick += notifyIcon1_MouseDoubleClick;
             notifyIcon1.Visible = true;
@@ -622,8 +757,8 @@ namespace TwitchDropsBot.WinForms
                 if (_statusSummaryLabel != null && !_statusSummaryLabel.IsDisposed)
                 {
                     _statusSummaryLabel.Text = users.Count == 0
-                        ? "No accounts"
-                        : UiStatusFormatter.FormatCounts(statuses);
+                        ? L("main.status.noAccounts")
+                        : LocalizationService.FormatStatusCounts(statuses);
                 }
 
                 if (_statusMessageLabel != null && !_statusMessageLabel.IsDisposed)
@@ -656,7 +791,7 @@ namespace TwitchDropsBot.WinForms
 
                 if (notifyIcon1 != null)
                 {
-                    var tooltip = UiStatusFormatter.FormatTrayTooltip(statuses);
+                    var tooltip = LocalizationService.FormatTrayTooltip(statuses);
                     if (!string.Equals(notifyIcon1.Text, tooltip, StringComparison.Ordinal))
                         notifyIcon1.Text = tooltip;
                 }
@@ -671,7 +806,7 @@ namespace TwitchDropsBot.WinForms
         {
             var activeUser = GetActiveUserTab()?.User;
             if (activeUser != null && !string.IsNullOrWhiteSpace(activeUser.LastError))
-                return UiStatusFormatter.FormatLastError(activeUser.Login, activeUser.LastError);
+                return LocalizationService.FormatLastError(activeUser.Login, activeUser.LastError);
 
             var candidate = users
                 .Where(user => !string.IsNullOrWhiteSpace(user.LastError))
@@ -679,7 +814,7 @@ namespace TwitchDropsBot.WinForms
                 .FirstOrDefault();
             return candidate == null
                 ? string.Empty
-                : UiStatusFormatter.FormatLastError(candidate.Login, candidate.LastError);
+                : LocalizationService.FormatLastError(candidate.Login, candidate.LastError);
         }
 
         private void SetTransientStatus(string? message, int seconds = TransientStatusSeconds)
@@ -717,14 +852,14 @@ namespace TwitchDropsBot.WinForms
         {
             ClearTrayMenuItems();
 
-            var openItem = new ToolStripMenuItem("Open");
+            var openItem = new ToolStripMenuItem(L("main.tray.open"));
             openItem.Click += (_, _) => ShowFromTray();
             contextMenuStrip1.Items.Add(openItem);
 
             var users = _twitchUsers.ToList();
             if (users.Count == 0)
             {
-                contextMenuStrip1.Items.Add(new ToolStripMenuItem("No accounts") { Enabled = false });
+                contextMenuStrip1.Items.Add(new ToolStripMenuItem(L("main.tray.noAccounts")) { Enabled = false });
             }
             else
             {
@@ -732,7 +867,7 @@ namespace TwitchDropsBot.WinForms
                 foreach (var user in users)
                 {
                     var game = user.CurrentCampaign?.Game?.DisplayName ?? user.CurrentCampaign?.Game?.Name;
-                    var line = UiStatusFormatter.FormatAccountLine(
+                    var line = LocalizationService.FormatAccountLine(
                         user.Login,
                         user.Status,
                         game,
@@ -746,32 +881,32 @@ namespace TwitchDropsBot.WinForms
 
             contextMenuStrip1.Items.Add(new ToolStripSeparator());
 
-            var pauseTenMinutes = new ToolStripMenuItem("Pause 10 minutes");
+            var pauseTenMinutes = new ToolStripMenuItem(L("main.tray.pause10"));
             pauseTenMinutes.Click += (_, _) => PauseAll(TimeSpan.FromMinutes(10));
             contextMenuStrip1.Items.Add(pauseTenMinutes);
 
-            var pauseOneHour = new ToolStripMenuItem("Pause 1 hour");
+            var pauseOneHour = new ToolStripMenuItem(L("main.tray.pause1h"));
             pauseOneHour.Click += (_, _) => PauseAll(TimeSpan.FromHours(1));
             contextMenuStrip1.Items.Add(pauseOneHour);
 
-            var pauseEightHours = new ToolStripMenuItem("Pause 8 hours");
+            var pauseEightHours = new ToolStripMenuItem(L("main.tray.pause8h"));
             pauseEightHours.Click += (_, _) => PauseAll(TimeSpan.FromHours(8));
             contextMenuStrip1.Items.Add(pauseEightHours);
 
-            var resumeAll = new ToolStripMenuItem("Resume all");
+            var resumeAll = new ToolStripMenuItem(L("main.tray.resumeAll"));
             resumeAll.Click += (_, _) => ResumeAll();
             contextMenuStrip1.Items.Add(resumeAll);
 
             contextMenuStrip1.Items.Add(new ToolStripSeparator());
 
-            var refreshCurrent = new ToolStripMenuItem("Refresh current inventory")
+            var refreshCurrent = new ToolStripMenuItem(L("main.tray.refreshCurrent"))
             {
                 Enabled = GetActiveUserTab() != null
             };
             refreshCurrent.Click += (_, _) => RefreshActiveTabInventory();
             contextMenuStrip1.Items.Add(refreshCurrent);
 
-            var refreshAll = new ToolStripMenuItem("Refresh all inventories")
+            var refreshAll = new ToolStripMenuItem(L("main.tray.refreshAll"))
             {
                 Enabled = _twitchUserTabs.Values.Any(tab => tab != null && !tab.IsDisposed && !tab.Disposing)
             };
@@ -780,9 +915,11 @@ namespace TwitchDropsBot.WinForms
 
             contextMenuStrip1.Items.Add(new ToolStripSeparator());
 
-            var exitItem = new ToolStripMenuItem("Exit");
+            var exitItem = new ToolStripMenuItem(L("main.tray.exit"));
             exitItem.Click += (_, _) => ExitFromTray();
             contextMenuStrip1.Items.Add(exitItem);
+
+            ThemeManager.ApplyToolStrip(contextMenuStrip1);
         }
 
         private void PauseAll(TimeSpan duration)
@@ -862,7 +999,7 @@ namespace TwitchDropsBot.WinForms
 
             try
             {
-                var safeTitle = string.IsNullOrWhiteSpace(title) ? "TwitchDropsBot" : title.Trim();
+                var safeTitle = string.IsNullOrWhiteSpace(title) ? L("app.title") : title.Trim();
                 if (safeTitle.Length > 63)
                     safeTitle = safeTitle[..63];
 
@@ -950,8 +1087,8 @@ namespace TwitchDropsBot.WinForms
                 if (!_trayBalloonShown)
                 {
                     _trayBalloonShown = true;
-                    notifyIcon1.BalloonTipTitle = "TwitchDropsBot";
-                    notifyIcon1.BalloonTipText = "The application has been put in the tray";
+                    notifyIcon1.BalloonTipTitle = L("app.title");
+                    notifyIcon1.BalloonTipText = L("main.tray.balloonText");
                     notifyIcon1.ShowBalloonTip(1000);
                 }
                 UpdateAggregateStatus();
@@ -968,6 +1105,16 @@ namespace TwitchDropsBot.WinForms
             var tabPage = userTab.TabPage;
             _twitchUserTabs[tabPage] = userTab;
             tabPage.Disposed += TabPage_Disposed;
+
+            try
+            {
+                ThemeManager.ApplyControlTree(tabPage);
+                userTab.RefreshLocalization();
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogDebug(ex, "Unable to apply appearance to user tab");
+            }
 
             return tabPage;
         }
@@ -1167,13 +1314,15 @@ namespace TwitchDropsBot.WinForms
                 if (form.ShowDialog(this) == DialogResult.OK)
                 {
                     ReloadSettingsUi();
-                    SetTransientStatus("Settings saved");
+                    ApplyThemeFromSettings();
+                    ApplyLocalizationFromSettings();
+                    SetTransientStatus(L("main.status.settingsSaved"));
                 }
             }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Unable to open settings dialog");
-                MessageBox.Show(this, "Unable to open settings.", "TwitchDropsBot", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show(this, L("main.dialog.settingsError"), L("app.title"), MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
 
@@ -1201,7 +1350,7 @@ namespace TwitchDropsBot.WinForms
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Unable to open folder");
-                MessageBox.Show(this, $"Unable to open folder: {path}", "TwitchDropsBot", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(this, L("main.dialog.openFolderError", path), L("app.title"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
         }
 
@@ -1395,20 +1544,21 @@ namespace TwitchDropsBot.WinForms
                 var disabledAccounts = TwitchAccountSettingsEditor.GetDisabled(_settingsManager.Read());
                 if (disabledAccounts.Count == 0)
                 {
-                    menu.Items.Add(new ToolStripMenuItem("No disabled accounts") { Enabled = false });
+                    menu.Items.Add(new ToolStripMenuItem(L("main.menu.noDisabledAccounts")) { Enabled = false });
                 }
                 else
                 {
                     foreach (var account in disabledAccounts)
                     {
                         var login = string.IsNullOrWhiteSpace(account.Login) ? account.Id : account.Login;
-                        var item = new ToolStripMenuItem($"Enable {login}");
+                        var item = new ToolStripMenuItem(L("main.menu.enableAccount", login));
                         var target = account;
                         item.Click += async (_, _) => await RunAccountActionAsync(() => EnableAccountAsync(target));
                         menu.Items.Add(item);
                     }
                 }
 
+                ThemeManager.ApplyToolStrip(menu);
                 _disabledAccountsMenu = menu;
                 menu.Show(_buttonEnableDisabled, new Point(0, _buttonEnableDisabled.Height));
             }
@@ -1456,7 +1606,7 @@ namespace TwitchDropsBot.WinForms
             if (string.IsNullOrWhiteSpace(addedUser.Id) && string.IsNullOrWhiteSpace(addedUser.Login))
             {
                 _logger.LogWarning("Authentication completed without account identifiers");
-                SetTransientStatus("Unable to determine the signed-in account");
+                SetTransientStatus(L("main.status.unableDetermineAccount"));
                 return;
             }
 
@@ -1488,7 +1638,7 @@ namespace TwitchDropsBot.WinForms
             }
 
             CreateUserSession(stored);
-            SetTransientStatus($"Signed in as {stored.Login}");
+            SetTransientStatus(L("main.status.signedInAs", stored.Login));
         }
 
         private async Task ToggleSelectedAccountAsync()
@@ -1501,7 +1651,7 @@ namespace TwitchDropsBot.WinForms
             var settings = FindConfiguredUser(user.Id, user.Login);
             if (settings == null)
             {
-                SetTransientStatus("Account was not found in configuration");
+                SetTransientStatus(L("main.status.accountNotFound"));
                 return;
             }
 
@@ -1521,14 +1671,14 @@ namespace TwitchDropsBot.WinForms
 
             if (!updated)
             {
-                SetTransientStatus("Account was not found in configuration");
+                SetTransientStatus(L("main.status.accountNotFound"));
                 return;
             }
 
             await StopUserAsync(user);
             RemoveUserTabAndFromList(user);
             EnsurePlaceholderTabIfEmpty();
-            SetTransientStatus($"Disabled account {user.Login}");
+            SetTransientStatus(L("main.status.accountDisabled", user.Login));
         }
 
         private Task EnableAccountAsync(TwitchUserSettings target)
@@ -1541,25 +1691,25 @@ namespace TwitchDropsBot.WinForms
 
             if (!updated)
             {
-                SetTransientStatus("Account was not found in configuration");
+                SetTransientStatus(L("main.status.accountNotFound"));
                 return Task.CompletedTask;
             }
 
             var fresh = FindConfiguredUser(target.Id, target.Login);
             if (fresh == null || !fresh.Enabled)
             {
-                SetTransientStatus("Unable to enable account");
+                SetTransientStatus(L("main.status.unableEnableAccount"));
                 return Task.CompletedTask;
             }
 
             if (FindActiveUser(fresh.Id, fresh.Login) != null)
             {
-                SetTransientStatus($"Account {fresh.Login} is already active");
+                SetTransientStatus(L("main.status.accountAlreadyActive", fresh.Login));
                 return Task.CompletedTask;
             }
 
             CreateUserSession(fresh);
-            SetTransientStatus($"Enabled account {fresh.Login}");
+            SetTransientStatus(L("main.status.accountEnabled", fresh.Login));
             return Task.CompletedTask;
         }
 
@@ -1574,8 +1724,8 @@ namespace TwitchDropsBot.WinForms
 
             var confirmation = MessageBox.Show(
                 this,
-                $"Remove account \"{login}\"?\r\n\r\nThis removes the saved login and token from config.json. Log files on disk are not deleted.",
-                "Remove account",
+                L("main.remove.confirm.text", login),
+                L("main.remove.confirm.title"),
                 MessageBoxButtons.YesNo,
                 MessageBoxIcon.Warning,
                 MessageBoxDefaultButton.Button2);
@@ -1594,12 +1744,12 @@ namespace TwitchDropsBot.WinForms
             catch (Exception ex)
             {
                 _logger?.LogError(ex, "Unable to remove account from configuration");
-                MessageBox.Show(this, "The account was stopped but its configuration entry could not be removed.", "TwitchDropsBot", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(this, L("main.remove.failed"), L("app.title"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
 
             RemoveUserTabAndFromList(user);
             EnsurePlaceholderTabIfEmpty();
-            SetTransientStatus($"Removed account {login}");
+            SetTransientStatus(L("main.status.accountRemoved", login));
         }
 
         private async Task RunAccountActionAsync(Func<Task> action)
@@ -1616,7 +1766,7 @@ namespace TwitchDropsBot.WinForms
             catch (Exception ex)
             {
                 _logger?.LogError(ex, "Account action failed");
-                SetTransientStatus("Account action failed. Check logs for details.");
+                SetTransientStatus(L("main.status.accountActionFailed"));
             }
             finally
             {
@@ -1730,16 +1880,18 @@ namespace TwitchDropsBot.WinForms
                 return;
             }
 
-            var page = new TabPage("No accounts");
+            var page = new TabPage(L("main.placeholder.tab"));
             var label = new Label
             {
                 Dock = DockStyle.Fill,
                 TextAlign = ContentAlignment.MiddleCenter,
-                Text = "No enabled accounts.\r\nUse \"Add new account\" to sign in or \"Enable...\" to re-enable a disabled account."
+                Text = L("main.placeholder.text")
             };
             page.Controls.Add(label);
             _placeholderTabPage = page;
+            _placeholderLabel = label;
             tabControl1.TabPages.Add(page);
+            ThemeManager.ApplyControlTree(page);
         }
 
         private void RemovePlaceholderTab()
@@ -1749,6 +1901,7 @@ namespace TwitchDropsBot.WinForms
 
             var page = _placeholderTabPage;
             _placeholderTabPage = null;
+            _placeholderLabel = null;
             try
             {
                 if (tabControl1.TabPages.Contains(page))
@@ -1781,21 +1934,21 @@ namespace TwitchDropsBot.WinForms
                 var busy = _accountActionInProgress;
                 if (activeTab == null)
                 {
-                    SetAccountButton(_buttonToggleAccount, false, "Disable account");
-                    SetAccountButton(_buttonReloginAccount, false, "Re-login");
-                    SetAccountButton(_buttonRemoveAccount, false, "Remove account");
+                    SetAccountButton(_buttonToggleAccount, false, L("main.button.toggleAccount"));
+                    SetAccountButton(_buttonReloginAccount, false, L("main.button.relogin"));
+                    SetAccountButton(_buttonRemoveAccount, false, L("main.button.removeAccount"));
                 }
                 else
                 {
                     var settings = FindConfiguredUser(activeTab.User.Id, activeTab.User.Login);
                     var enabled = settings?.Enabled ?? true;
-                    SetAccountButton(_buttonToggleAccount, !busy, enabled ? "Disable account" : "Enable account");
-                    SetAccountButton(_buttonReloginAccount, !busy, "Re-login");
-                    SetAccountButton(_buttonRemoveAccount, !busy, "Remove account");
+                    SetAccountButton(_buttonToggleAccount, !busy, enabled ? L("main.button.toggleAccount") : L("main.button.enableAccount"));
+                    SetAccountButton(_buttonReloginAccount, !busy, L("main.button.relogin"));
+                    SetAccountButton(_buttonRemoveAccount, !busy, L("main.button.removeAccount"));
                 }
 
                 var hasDisabledAccounts = TwitchAccountSettingsEditor.GetDisabled(_settingsManager.Read()).Count > 0;
-                SetAccountButton(_buttonEnableDisabled, !busy && hasDisabledAccounts, "Enable...");
+                SetAccountButton(_buttonEnableDisabled, !busy && hasDisabledAccounts, L("main.button.enable"));
             }
             catch (Exception ex)
             {

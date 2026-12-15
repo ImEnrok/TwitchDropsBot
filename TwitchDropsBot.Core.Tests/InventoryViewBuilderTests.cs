@@ -770,7 +770,7 @@ public class InventoryViewBuilderTests
     }
 
     [Fact]
-    public void Build_GameEventDrop_MapsEarnedSectionConnectedStatusAndCountSuffix()
+    public void Build_GameEventDrop_MapsGameEventsSectionConnectedStatusAndCountSuffix()
     {
         var awardedAt = new DateTime(2026, 11, 20, 8, 30, 0, DateTimeKind.Utc);
         var inventory = new Inventory
@@ -797,10 +797,10 @@ public class InventoryViewBuilderTests
 
         var item = Assert.Single(InventoryViewBuilder.Build(inventory));
 
-        Assert.Equal(InventoryViewSection.Earned, item.Section);
+        Assert.Equal(InventoryViewSection.GameEvents, item.Section);
         Assert.Equal("game-event-1", item.Id);
         Assert.Equal("Event Drop", item.Name);
-        Assert.Equal("Inventory", item.GameName);
+        Assert.Equal("Game events", item.GameName);
         Assert.Equal("Game event drops", item.CampaignName);
         Assert.Equal("Connected x3", item.StatusText);
         Assert.Equal("https://example.test/event.png", item.ImageUrl);
@@ -1259,6 +1259,193 @@ public class InventoryViewBuilderTests
             Assert.Null(item.AccountLinkURL);
             Assert.Null(item.DetailsURL);
         });
+    }
+
+    [Fact]
+    public void Build_EarnedAndGameEventItems_SeparateSectionsAndCounts()
+    {
+        var inventory = new Inventory
+        {
+            EarnedDropRewards = new EarnedDropRewardConnection
+            {
+                Edges = new List<EarnedDropRewardEdge>
+                {
+                    new()
+                    {
+                        Node = new EarnedDropReward
+                        {
+                            Id = "earned-1",
+                            Status = "CLAIMED",
+                            Item = new DropsReward { Name = "Earned Reward" },
+                            Campaign = new DropsCampaign
+                            {
+                                Id = "earned-campaign",
+                                Name = "Earned Campaign",
+                                Game = new Game { DisplayName = "Earned Game" }
+                            }
+                        }
+                    }
+                }
+            },
+            GameEventDropsConnection = new UserDropRewardConnection
+            {
+                Edges = new List<UserDropRewardEdge>
+                {
+                    new()
+                    {
+                        Node = new UserDropReward { Id = "event-1", Name = "Event One", IsConnected = true, TotalCount = 1 }
+                    },
+                    new()
+                    {
+                        Node = new UserDropReward { Id = "event-2", Name = "Event Two", IsConnected = false, TotalCount = 2 }
+                    }
+                }
+            }
+        };
+
+        var items = InventoryViewBuilder.Build(inventory);
+
+        Assert.Equal(3, items.Count);
+        var earned = items.Where(item => item.Section == InventoryViewSection.Earned).ToList();
+        var gameEvents = items.Where(item => item.Section == InventoryViewSection.GameEvents).ToList();
+        var earnedItem = Assert.Single(earned);
+        Assert.Equal("earned-1", earnedItem.Id);
+        Assert.Equal(new[] { "event-1", "event-2" }, gameEvents.Select(item => item.Id));
+        Assert.All(gameEvents, item =>
+        {
+            Assert.Equal("Game events", item.GameName);
+            Assert.Equal("Game event drops", item.CampaignName);
+        });
+
+        Assert.Equal(1, InventoryViewBuilder.CountCampaigns(items, InventoryViewSection.Earned));
+        Assert.Equal(1, InventoryViewBuilder.CountDrops(items, InventoryViewSection.Earned));
+        Assert.Equal(1, InventoryViewBuilder.CountCampaigns(items, InventoryViewSection.GameEvents));
+        Assert.Equal(2, InventoryViewBuilder.CountDrops(items, InventoryViewSection.GameEvents));
+        Assert.Equal(0, InventoryViewBuilder.CountCampaigns(items, InventoryViewSection.InProgress));
+        Assert.Equal(0, InventoryViewBuilder.CountDrops(items, InventoryViewSection.InProgress));
+    }
+
+    [Fact]
+    public void Build_SortsInProgressThenEarnedThenGameEvents()
+    {
+        var inventory = new Inventory
+        {
+            GameEventDropsConnection = new UserDropRewardConnection
+            {
+                Edges = new List<UserDropRewardEdge>
+                {
+                    new()
+                    {
+                        Node = new UserDropReward { Id = "event-b", Name = "Event B", IsConnected = true, TotalCount = 1 }
+                    },
+                    new()
+                    {
+                        Node = new UserDropReward { Id = "event-a", Name = "Event A", IsConnected = true, TotalCount = 1 }
+                    }
+                }
+            },
+            EarnedDropRewards = new EarnedDropRewardConnection
+            {
+                Edges = new List<EarnedDropRewardEdge>
+                {
+                    new()
+                    {
+                        Node = new EarnedDropReward
+                        {
+                            Id = "earned-1",
+                            Status = "CLAIMED",
+                            Item = new DropsReward { Name = "Earned Reward" },
+                            Campaign = new DropsCampaign { Name = "Campaign", Game = new Game { DisplayName = "Game" } }
+                        }
+                    }
+                }
+            },
+            DropCampaignsInProgress = new List<DropCampaign>
+            {
+                new()
+                {
+                    Id = "campaign-1",
+                    Name = "Campaign",
+                    Game = new Game { DisplayName = "Game" },
+                    TimeBasedDrops = new List<TimeBasedDrop>
+                    {
+                        new()
+                        {
+                            Id = "drop-1",
+                            Name = "Drop",
+                            RequiredMinutesWatched = 10,
+                            BenefitEdges = new List<DropBenefitEdge>()
+                        }
+                    }
+                }
+            }
+        };
+
+        var items = InventoryViewBuilder.Build(inventory);
+
+        Assert.Equal(4, items.Count);
+        Assert.Equal(
+            new[]
+            {
+                InventoryViewSection.InProgress,
+                InventoryViewSection.Earned,
+                InventoryViewSection.GameEvents,
+                InventoryViewSection.GameEvents
+            },
+            items.Select(item => item.Section));
+        Assert.Equal(new[] { "event-a", "event-b" }, items.Skip(2).Select(item => item.Id));
+    }
+
+    [Fact]
+    public void Build_DuplicateGameEventIds_KeepsFirstItemOnly()
+    {
+        var inventory = new Inventory
+        {
+            GameEventDropsConnection = new UserDropRewardConnection
+            {
+                Edges = new List<UserDropRewardEdge>
+                {
+                    new()
+                    {
+                        Node = new UserDropReward { Id = "same-event", Name = "First Event", IsConnected = true, TotalCount = 1 }
+                    },
+                    new()
+                    {
+                        Node = new UserDropReward { Id = "same-event", Name = "Second Event", IsConnected = true, TotalCount = 1 }
+                    }
+                }
+            }
+        };
+
+        var item = Assert.Single(InventoryViewBuilder.Build(inventory));
+
+        Assert.Equal("same-event", item.Id);
+        Assert.Equal("First Event", item.Name);
+        Assert.Equal(InventoryViewSection.GameEvents, item.Section);
+    }
+
+    [Fact]
+    public void CountCampaigns_AndCountDrops_GameEventsSectionCountsSeparately()
+    {
+        var items = new[]
+        {
+            new InventoryViewItem { Id = "e1", CampaignName = "Game event drops", Section = InventoryViewSection.GameEvents },
+            new InventoryViewItem { Id = "e2", CampaignName = "Game event drops", Section = InventoryViewSection.GameEvents },
+            new InventoryViewItem { Id = "earned", CampaignName = "Game event drops", Section = InventoryViewSection.Earned }
+        };
+
+        Assert.Equal(1, InventoryViewBuilder.CountCampaigns(items, InventoryViewSection.GameEvents));
+        Assert.Equal(2, InventoryViewBuilder.CountDrops(items, InventoryViewSection.GameEvents));
+        Assert.Equal(1, InventoryViewBuilder.CountCampaigns(items, InventoryViewSection.Earned));
+        Assert.Equal(1, InventoryViewBuilder.CountDrops(items, InventoryViewSection.Earned));
+    }
+
+    [Fact]
+    public void CountCampaigns_NullEmptyOrNullElements_ReturnsZero_ForGameEvents()
+    {
+        Assert.Equal(0, InventoryViewBuilder.CountCampaigns(null!, InventoryViewSection.GameEvents));
+        Assert.Equal(0, InventoryViewBuilder.CountDrops(null!, InventoryViewSection.GameEvents));
+        Assert.Equal(0, InventoryViewBuilder.CountDrops(new InventoryViewItem[] { null! }, InventoryViewSection.GameEvents));
     }
 
     [Fact]

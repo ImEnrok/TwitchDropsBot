@@ -57,9 +57,13 @@ namespace TwitchDropsBot.WinForms
         private ImageList? inventoryTreeImageList;
         private TextBox? inventorySearchBox;
         private ComboBox? inventoryFilterCombo;
+        private Button? expandAllButton;
+        private Button? collapseAllButton;
+        private Button? inventoryHistoryButton;
         private Label? inventoryStatusLabel;
         private Label? statusLabel;
         private bool _initialized;
+        private bool _suppressFilterEvents;
         private int _inventoryRefreshInProgress;
         private int _inventoryLoadGeneration;
         private int _campaignNamesRefreshInProgress;
@@ -70,6 +74,8 @@ namespace TwitchDropsBot.WinForms
         private bool _inventoryDirty;
         private int _campaignNotesRefreshScheduled;
         private bool _inventoryStatusIsError;
+        private string? _inventoryStatusKey;
+        private object[]? _inventoryStatusArgs;
         private bool _hasRenderedInventory;
         private Inventory? _lastRenderedInventory;
         private IReadOnlyList<InventoryViewItem> _allInventoryItems = Array.Empty<InventoryViewItem>();
@@ -129,6 +135,145 @@ namespace TwitchDropsBot.WinForms
             catch (Exception ex)
             {
                 TryAppendLog(ex.Message);
+            }
+
+            try
+            {
+                ThemeManager.ApplyControlTree(this);
+            }
+            catch
+            {
+            }
+        }
+
+        private static string L(string key, params object[] args) => LocalizationService.T(key, args);
+
+        /// <summary>
+        /// Re-applies theme colors and the current UI language without reloading inventory data.
+        /// </summary>
+        public void ApplyAppearance()
+        {
+            if (IsDisposedOrDisposing())
+            {
+                return;
+            }
+
+            RunOnUiThreadSafe(() =>
+            {
+                try
+                {
+                    ThemeManager.ApplyControlTree(this);
+                }
+                catch
+                {
+                }
+
+                RefreshLocalizationOnUi();
+            });
+        }
+
+        public void RefreshLocalization()
+        {
+            ApplyAppearance();
+        }
+
+        private void RefreshLocalizationOnUi()
+        {
+            if (IsDisposedOrDisposing())
+            {
+                return;
+            }
+
+            try
+            {
+                RefreshStatusDisplayOnUi();
+            }
+            catch
+            {
+            }
+
+            try
+            {
+                if (inventorySearchBox != null && !inventorySearchBox.IsDisposed)
+                {
+                    inventorySearchBox.PlaceholderText = L("tab.search.placeholder");
+                }
+
+                UpdateFilterComboLabels();
+
+                if (inventoryRefreshButton != null && !inventoryRefreshButton.IsDisposed)
+                {
+                    inventoryRefreshButton.Text = L("tab.button.refresh");
+                }
+
+                if (inventoryHistoryButton != null && !inventoryHistoryButton.IsDisposed)
+                {
+                    inventoryHistoryButton.Text = L("tab.button.history");
+                }
+
+                if (expandAllButton != null && !expandAllButton.IsDisposed)
+                {
+                    expandAllButton.Text = L("tab.button.expandAll");
+                }
+
+                if (collapseAllButton != null && !collapseAllButton.IsDisposed)
+                {
+                    collapseAllButton.Text = L("tab.button.collapseAll");
+                }
+
+                if (!_hasRenderedInventory)
+                {
+                    if (!_inventoryStatusIsError)
+                    {
+                        SetInventoryStatusLocalizedOnUi("tab.inventory.notLoaded", false);
+                    }
+                }
+                else if (inventoryTreeView != null && !inventoryTreeView.IsDisposed && !inventoryTreeView.Disposing && !inventoryTreeView.InvokeRequired)
+                {
+                    ApplyInventoryFilterOnUi();
+                }
+
+                if (_inventoryStatusKey != null)
+                {
+                    SetInventoryStatusTextOnUi(
+                        L(_inventoryStatusKey, _inventoryStatusArgs ?? Array.Empty<object>()),
+                        _inventoryStatusIsError);
+                }
+            }
+            catch (Exception ex)
+            {
+                TryAppendLog(ex.Message);
+            }
+        }
+
+        private void UpdateFilterComboLabels()
+        {
+            var combo = inventoryFilterCombo;
+            if (combo == null || combo.IsDisposed || combo.Disposing)
+            {
+                return;
+            }
+
+            var selected = combo.SelectedIndex;
+            _suppressFilterEvents = true;
+            combo.BeginUpdate();
+            try
+            {
+                combo.Items.Clear();
+                combo.Items.AddRange(new object[]
+                {
+                    L("tab.filter.all"),
+                    L("tab.filter.inProgress"),
+                    L("tab.filter.readyToClaim"),
+                    L("tab.filter.claimed"),
+                    L("tab.filter.earned")
+                });
+                combo.SelectedIndex = selected >= 0 && selected < combo.Items.Count ? selected : 0;
+            }
+            finally
+            {
+                combo.EndUpdate();
+                _suppressFilterEvents = false;
             }
         }
 
@@ -497,11 +642,11 @@ namespace TwitchDropsBot.WinForms
 
             if (!result.Success)
             {
-                SetInventoryStatusTextOnUi($"Refresh failed: {ShortenText(result.ErrorMessage, 120)}", true);
+                SetInventoryStatusLocalizedOnUi("tab.inventory.refreshFailed", true, ShortenText(result.ErrorMessage, 120));
             }
             else if (_hasRenderedInventory)
             {
-                SetInventoryStatusTextOnUi($"Updated {DateTime.Now:HH:mm}", false);
+                SetInventoryStatusLocalizedOnUi("tab.inventory.updated", false, DateTime.Now.ToString("HH:mm"));
             }
         }
 
@@ -743,15 +888,15 @@ namespace TwitchDropsBot.WinForms
                 case BotStatus.Seeking:
                 case BotStatus.Error:
                 case BotStatus.AuthRequired:
-                    labelGame.Text = "Game : N/A";
-                    labelDrop.Text = "Drop : N/A";
+                    labelGame.Text = L("tab.game", L("tab.na"));
+                    labelDrop.Text = L("tab.drop", L("tab.na"));
                     break;
                 default:
                     var gameName = twitchUser.CurrentCampaign?.Game?.DisplayName
                                    ?? twitchUser.CurrentCampaign?.Game?.Name
-                                   ?? "N/A";
-                    labelGame.Text = $"Game : {gameName}";
-                    labelDrop.Text = $"Drop : {twitchUser.CurrentTimeBasedDrop?.Name ?? "N/A"}";
+                                   ?? L("tab.na");
+                    labelGame.Text = L("tab.game", gameName);
+                    labelDrop.Text = L("tab.drop", twitchUser.CurrentTimeBasedDrop?.Name ?? L("tab.na"));
                     break;
             }
         }
@@ -771,8 +916,8 @@ namespace TwitchDropsBot.WinForms
         private void ResetProgressDisplay()
         {
             progressBar.Value = 0;
-            labelPercentage.Text = "N/A";
-            labelMinRemaining.Text = "Minutes remaining : N/A";
+            labelPercentage.Text = L("tab.na");
+            labelMinRemaining.Text = L("tab.minutesRemaining", L("tab.na"));
         }
 
         private void UpdateProgressOnUi()
@@ -812,7 +957,7 @@ namespace TwitchDropsBot.WinForms
 
             progressBar.Value = percentage;
             labelPercentage.Text = $"{percentage}%";
-            labelMinRemaining.Text = $"Minutes remaining : {remainingMinutes}";
+            labelMinRemaining.Text = L("tab.minutesRemaining", remainingMinutes);
         }
 
         private (string Text, Color Color) BuildStatusDisplay()
@@ -826,38 +971,38 @@ namespace TwitchDropsBot.WinForms
                 case BotStatus.Watching:
                     var game = twitchUser.CurrentCampaign?.Game?.DisplayName
                                ?? twitchUser.CurrentCampaign?.Game?.Name
-                               ?? "N/A";
-                    var drop = twitchUser.CurrentTimeBasedDrop?.Name ?? "N/A";
-                    return ($"Watching: {game} / {drop}", Color.ForestGreen);
+                               ?? L("tab.na");
+                    var drop = twitchUser.CurrentTimeBasedDrop?.Name ?? L("tab.na");
+                    return (L("tab.status.watching", game, drop), ThemeManager.SuccessColor);
                 case BotStatus.Seeking:
                     if (!string.IsNullOrWhiteSpace(message))
                     {
-                        return ($"Seeking: {message}", SystemColors.ControlText);
+                        return (L("tab.status.seeking", message), ThemeManager.TextColor);
                     }
 
                     var checking = twitchUser.CheckingCampaign?.Trim();
                     return (string.IsNullOrWhiteSpace(checking)
-                        ? "Seeking drop..."
-                        : $"Seeking: checking {checking}", SystemColors.ControlText);
+                        ? L("tab.status.seekingDrop")
+                        : L("tab.status.seekingChecking", checking), ThemeManager.TextColor);
                 case BotStatus.Paused:
-                    return (string.IsNullOrWhiteSpace(message) ? "Paused" : $"Paused: {message}", Color.DarkOrange);
+                    return (string.IsNullOrWhiteSpace(message) ? L("tab.status.paused") : L("tab.status.pausedWith", message), ThemeManager.WarningColor);
                 case BotStatus.AuthRequired:
-                    return (string.IsNullOrWhiteSpace(message) ? "Auth required" : $"Auth required: {message}", Color.Firebrick);
+                    return (string.IsNullOrWhiteSpace(message) ? L("tab.status.authRequired") : L("tab.status.authRequiredWith", message), ThemeManager.ErrorColor);
                 case BotStatus.Error:
                     var errorText = !string.IsNullOrWhiteSpace(error) ? error : message;
-                    return (string.IsNullOrWhiteSpace(errorText) ? "Error" : $"Error: {errorText}", Color.Firebrick);
+                    return (string.IsNullOrWhiteSpace(errorText) ? L("tab.status.error") : L("tab.status.errorWith", errorText), ThemeManager.ErrorColor);
                 default:
-                    var idleText = "Idle";
-                    var reasonText = BotIdleReasonText.Describe(twitchUser.IdleReason);
+                    var idleText = L("tab.status.idle");
+                    var reasonText = LocalizationService.IdleReason(twitchUser.IdleReason);
                     if (!string.IsNullOrWhiteSpace(reasonText))
                     {
                         if (twitchUser.IdleReason == BotIdleReason.Error && !string.IsNullOrWhiteSpace(error))
                         {
-                            idleText += $": {error}";
+                            idleText = L("status.idle.withDetail", error);
                         }
                         else
                         {
-                            idleText += $": {reasonText}";
+                            idleText = L("status.idle.withDetail", reasonText);
                         }
                     }
                     else
@@ -865,11 +1010,11 @@ namespace TwitchDropsBot.WinForms
                         var detail = !string.IsNullOrWhiteSpace(error) ? error : message;
                         if (!string.IsNullOrWhiteSpace(detail))
                         {
-                            idleText += $": {detail}";
+                            idleText = L("status.idle.withDetail", detail);
                         }
                     }
 
-                    return (idleText, SystemColors.ControlText);
+                    return (idleText, ThemeManager.TextColor);
             }
         }
 
@@ -878,11 +1023,11 @@ namespace TwitchDropsBot.WinForms
             var login = twitchUser.Login ?? string.Empty;
             var suffix = twitchUser.Status switch
             {
-                BotStatus.Watching => " [Watching]",
-                BotStatus.Seeking => " [Seeking]",
-                BotStatus.Paused => " [Paused]",
-                BotStatus.Error => " [Error]",
-                BotStatus.AuthRequired => " [Auth]",
+                BotStatus.Watching => L("tab.tabTitle.watching"),
+                BotStatus.Seeking => L("tab.tabTitle.seeking"),
+                BotStatus.Paused => L("tab.tabTitle.paused"),
+                BotStatus.Error => L("tab.tabTitle.error"),
+                BotStatus.AuthRequired => L("tab.tabTitle.auth"),
                 _ => string.Empty
             };
 
@@ -914,15 +1059,15 @@ namespace TwitchDropsBot.WinForms
                     !tooltip.Contains(lastError, StringComparison.Ordinal))
                 {
                     var errorLine = twitchUser.LastErrorAt.HasValue
-                        ? $"Last error ({FormatInventoryDateTime(twitchUser.LastErrorAt.Value)}): {lastError}"
-                        : $"Last error: {lastError}";
+                        ? L("tab.tooltip.lastErrorAt", FormatInventoryDateTime(twitchUser.LastErrorAt.Value), lastError)
+                        : L("tab.tooltip.lastError", lastError);
                     tooltip += Environment.NewLine + errorLine;
                 }
 
                 if (twitchUser.NextCycleAt.HasValue)
                 {
                     tooltip += Environment.NewLine +
-                               $"Next cycle: {twitchUser.NextCycleAt.Value.ToLocalTime():HH:mm:ss}";
+                               L("tab.tooltip.nextCycle", twitchUser.NextCycleAt.Value.ToLocalTime().ToString("HH:mm:ss"));
                 }
 
                 currentTabPage.ToolTipText = tooltip;
@@ -1111,7 +1256,7 @@ namespace TwitchDropsBot.WinForms
                 TextAlign = ContentAlignment.MiddleLeft,
                 UseMnemonic = false,
                 RightToLeft = RightToLeft.No,
-                Text = "Idle"
+                Text = L("tab.status.idle")
             };
             Bot.Controls.Add(statusLabel);
             statusLabel.BringToFront();
@@ -1145,7 +1290,7 @@ namespace TwitchDropsBot.WinForms
             inventorySearchBox = new TextBox
             {
                 Name = "inventorySearchBox",
-                PlaceholderText = "Search inventory",
+                PlaceholderText = L("tab.search.placeholder"),
                 Dock = DockStyle.Fill,
                 Margin = new Padding(3),
                 RightToLeft = RightToLeft.No,
@@ -1164,19 +1309,19 @@ namespace TwitchDropsBot.WinForms
             };
             inventoryFilterCombo.Items.AddRange(new object[]
             {
-                "All",
-                "In progress",
-                "Ready to claim",
-                "Claimed",
-                "Earned"
+                L("tab.filter.all"),
+                L("tab.filter.inProgress"),
+                L("tab.filter.readyToClaim"),
+                L("tab.filter.claimed"),
+                L("tab.filter.earned")
             });
             inventoryFilterCombo.SelectedIndex = 0;
             inventoryFilterCombo.SelectedIndexChanged += InventoryFilterCombo_SelectedIndexChanged;
 
-            var expandAllButton = new Button
+            expandAllButton = new Button
             {
                 Name = "inventoryExpandAllButton",
-                Text = "Expand all",
+                Text = L("tab.button.expandAll"),
                 Dock = DockStyle.Fill,
                 AutoSize = true,
                 UseVisualStyleBackColor = true,
@@ -1185,10 +1330,10 @@ namespace TwitchDropsBot.WinForms
             };
             expandAllButton.Click += ExpandAllButton_Click;
 
-            var collapseAllButton = new Button
+            collapseAllButton = new Button
             {
                 Name = "inventoryCollapseAllButton",
-                Text = "Collapse all",
+                Text = L("tab.button.collapseAll"),
                 Dock = DockStyle.Fill,
                 AutoSize = true,
                 UseVisualStyleBackColor = true,
@@ -1207,13 +1352,13 @@ namespace TwitchDropsBot.WinForms
                 TextAlign = ContentAlignment.MiddleLeft,
                 UseMnemonic = false,
                 RightToLeft = RightToLeft.No,
-                Text = "Not loaded",
-                ForeColor = SystemColors.ControlText
+                Text = L("tab.inventory.notLoaded"),
+                ForeColor = ThemeManager.TextColor
             };
 
             inventoryRefreshButton = new Button
             {
-                Text = "Refresh",
+                Text = L("tab.button.refresh"),
                 Dock = DockStyle.Fill,
                 Height = 28,
                 UseVisualStyleBackColor = true,
@@ -1222,10 +1367,10 @@ namespace TwitchDropsBot.WinForms
             };
             inventoryRefreshButton.Click += InventoryRefreshButton_Click;
 
-            var inventoryHistoryButton = new Button
+            inventoryHistoryButton = new Button
             {
                 Name = "inventoryHistoryButton",
-                Text = "History",
+                Text = L("tab.button.history"),
                 Dock = DockStyle.Fill,
                 Height = 28,
                 UseVisualStyleBackColor = true,
@@ -1641,14 +1786,15 @@ namespace TwitchDropsBot.WinForms
                         try
                         {
                             var failedResult = failed != null;
-                            var statusText = failedResult
-                                ? $"Refresh failed: {ShortenText(failed, 120)}"
-                                : $"Updated {DateTime.Now:HH:mm}";
+                            var statusKey = failedResult ? "tab.inventory.refreshFailed" : "tab.inventory.updated";
+                            var statusArg = failedResult
+                                ? (object)ShortenText(failed, 120)
+                                : DateTime.Now.ToString("HH:mm");
 
                             if (!IsInventoryTabVisible())
                             {
                                 _inventoryDirty = true;
-                                SetInventoryStatusTextOnUi(statusText, failedResult);
+                                SetInventoryStatusLocalizedOnUi(statusKey, failedResult, statusArg);
                                 return true;
                             }
 
@@ -1671,12 +1817,12 @@ namespace TwitchDropsBot.WinForms
                                 _inventoryDirty = false;
                             }
 
-                            SetInventoryStatusTextOnUi(statusText, failedResult);
+                            SetInventoryStatusLocalizedOnUi(statusKey, failedResult, statusArg);
                         }
                         catch (Exception ex)
                         {
                             TryAppendLog($"Inventory display failed: {ex.Message}");
-                            SetInventoryStatusTextOnUi($"Refresh failed: {ShortenText(ex.Message, 120)}", true);
+                            SetInventoryStatusLocalizedOnUi("tab.inventory.refreshFailed", true, ShortenText(ex.Message, 120));
                         }
 
                         return true;
@@ -1783,8 +1929,15 @@ namespace TwitchDropsBot.WinForms
 
             if (busy)
             {
-                SetInventoryStatusTextOnUi("Refreshing...", false);
+                SetInventoryStatusLocalizedOnUi("tab.inventory.refreshing", false);
             }
+        }
+
+        private void SetInventoryStatusLocalizedOnUi(string key, bool isError, params object[] args)
+        {
+            _inventoryStatusKey = key;
+            _inventoryStatusArgs = args;
+            SetInventoryStatusTextOnUi(L(key, args), isError);
         }
 
         private void SetInventoryStatusTextOnUi(string text, bool isError)
@@ -1796,7 +1949,7 @@ namespace TwitchDropsBot.WinForms
             }
 
             label.Text = text;
-            label.ForeColor = isError ? Color.Firebrick : SystemColors.ControlText;
+            label.ForeColor = isError ? ThemeManager.ErrorColor : ThemeManager.TextColor;
             label.Tag = text;
             _inventoryStatusIsError = isError;
         }
@@ -1855,7 +2008,7 @@ namespace TwitchDropsBot.WinForms
                 }
                 else
                 {
-                    ShowInventoryMessageOnUi("No inventory items yet");
+                    ShowInventoryMessageOnUi(L("tab.inventory.noItemsYet"));
                 }
 
                 return;
@@ -1892,14 +2045,14 @@ namespace TwitchDropsBot.WinForms
             if (displayItems.Count == 0)
             {
                 var message = _allInventoryItems.Count == 0
-                    ? "No inventory items yet"
-                    : "No inventory items match the current search or filter";
+                    ? L("tab.inventory.noItemsYet")
+                    : L("tab.inventory.noMatches");
                 ShowInventoryMessageOnUi(message);
                 UpdateReferencedImageKeys(Array.Empty<InventoryViewItem>());
                 _nodesByImageUrl = new Dictionary<string, List<TreeNode>>(StringComparer.Ordinal);
                 if (updateStatusTimestamp && !_inventoryStatusIsError)
                 {
-                    SetInventoryStatusTextOnUi($"Updated {DateTime.Now:HH:mm}", false);
+                    SetInventoryStatusLocalizedOnUi("tab.inventory.updated", false, DateTime.Now.ToString("HH:mm"));
                 }
 
                 return;
@@ -1956,9 +2109,12 @@ namespace TwitchDropsBot.WinForms
                 var earned = displayItems
                     .Where(item => item.Section == InventoryViewSection.Earned)
                     .ToList();
+                var gameEvents = displayItems
+                    .Where(item => item.Section == InventoryViewSection.GameEvents)
+                    .ToList();
 
-                var inProgressTitle = BuildSectionTitle("In progress", inProgress, InventoryViewSection.InProgress);
-                var earnedTitle = BuildSectionTitle("Earned", earned, InventoryViewSection.Earned);
+                var inProgressTitle = BuildSectionTitle(L("tab.section.inProgress"), inProgress, InventoryViewSection.InProgress);
+                var earnedTitle = BuildSectionTitle(L("tab.section.earned"), earned, InventoryViewSection.Earned);
 
                 var state = _lastTreeState;
                 Dictionary<string, TreeNode>? nodesByName = null;
@@ -1972,6 +2128,13 @@ namespace TwitchDropsBot.WinForms
                     var earnedNode = BuildSectionNode("section:Earned", earnedTitle, earned);
                     tree.Nodes.Add(inProgressNode);
                     tree.Nodes.Add(earnedNode);
+
+                    if (gameEvents.Count > 0)
+                    {
+                        var gameEventsTitle = BuildSectionTitle(L("tab.section.gameEvents"), gameEvents, InventoryViewSection.GameEvents);
+                        var gameEventsNode = BuildSectionNode("section:GameEvents", gameEventsTitle, gameEvents);
+                        tree.Nodes.Add(gameEventsNode);
+                    }
 
                     nodesByName = CollectNodesByName(tree.Nodes);
                     if (state != null)
@@ -1993,7 +2156,7 @@ namespace TwitchDropsBot.WinForms
 
                 if (updateStatusTimestamp && !_inventoryStatusIsError)
                 {
-                    SetInventoryStatusTextOnUi($"Updated {DateTime.Now:HH:mm}", false);
+                    SetInventoryStatusLocalizedOnUi("tab.inventory.updated", false, DateTime.Now.ToString("HH:mm"));
                 }
 
                 StartInventoryImageLoading(displayItems, generation);
@@ -2001,8 +2164,8 @@ namespace TwitchDropsBot.WinForms
             catch (Exception ex)
             {
                 TryAppendLog($"Inventory display failed: {ex.Message}");
-                ShowInventoryMessageOnUi("Inventory unavailable");
-                SetInventoryStatusTextOnUi("Inventory unavailable", true);
+                ShowInventoryMessageOnUi(L("tab.inventory.unavailable"));
+                SetInventoryStatusLocalizedOnUi("tab.inventory.unavailable", true);
             }
         }
 
@@ -2010,12 +2173,7 @@ namespace TwitchDropsBot.WinForms
         {
             var campaigns = InventoryViewBuilder.CountCampaigns(items, section);
             var drops = InventoryViewBuilder.CountDrops(items, section);
-            return $"{label} ({FormatCount(campaigns, "campaign")}, {FormatCount(drops, "drop")})";
-        }
-
-        private static string FormatCount(int count, string singular)
-        {
-            return $"{count} {(count == 1 ? singular : singular + "s")}";
+            return L("tab.section.title", label, $"{LocalizationService.CampaignCount(campaigns)}, {LocalizationService.DropCount(drops)}");
         }
 
         private TreeNode BuildSectionNode(string sectionName, string title, IReadOnlyList<InventoryViewItem> items)
@@ -2028,7 +2186,7 @@ namespace TwitchDropsBot.WinForms
 
             var gameGroups = items
                 .GroupBy(
-                    item => string.IsNullOrWhiteSpace(item.GameName) ? "Unknown game" : item.GameName,
+                    item => string.IsNullOrWhiteSpace(item.GameName) ? L("tab.node.unknownGame") : item.GameName,
                     StringComparer.OrdinalIgnoreCase)
                 .OrderBy(group => group.Key, StringComparer.OrdinalIgnoreCase);
 
@@ -2062,7 +2220,7 @@ namespace TwitchDropsBot.WinForms
                     var campaignItems = campaignGroup.ToList();
                     var campaignLevelItem = campaignItems.FirstOrDefault(item => item.IsCampaignLevel);
                     var campaignName = string.IsNullOrWhiteSpace(campaignItems[0].CampaignName)
-                        ? "Unknown campaign"
+                        ? L("tab.node.unknownCampaign")
                         : campaignItems[0].CampaignName;
                     var campaignId = campaignItems
                         .Select(item => item.CampaignId)
@@ -2074,12 +2232,12 @@ namespace TwitchDropsBot.WinForms
                     var campaignText = campaignName;
                     if (endsAt.HasValue)
                     {
-                        campaignText += $"  (ends {FormatInventoryDate(endsAt.Value)})";
+                        campaignText = L("tab.campaign.ends", campaignText, FormatInventoryDate(endsAt.Value));
                     }
 
                     if (campaignLevelItem != null && !string.IsNullOrWhiteSpace(campaignLevelItem.StatusText))
                     {
-                        campaignText += $"  {campaignLevelItem.StatusText}";
+                        campaignText += $"  {LocalizationService.InventoryStatus(campaignLevelItem.StatusText)}";
                     }
 
                     var campaignImageUrl = FirstNonEmpty(campaignLevelItem?.ImageUrl, gameImageUrl);
@@ -2102,9 +2260,10 @@ namespace TwitchDropsBot.WinForms
 
                     foreach (var drop in dropItems)
                     {
-                        var dropText = string.IsNullOrWhiteSpace(drop.StatusText)
+                        var localizedDropStatus = LocalizationService.InventoryStatus(drop.StatusText);
+                        var dropText = string.IsNullOrWhiteSpace(localizedDropStatus)
                             ? drop.Name
-                            : $"{drop.Name}  {drop.StatusText}";
+                            : $"{drop.Name}  {localizedDropStatus}";
                         var dropNode = new TreeNode(dropText)
                         {
                             Name = $"drop:{NormalizeNodeKeyPart(FirstNonEmpty(drop.Id, drop.Name))}",
@@ -2154,7 +2313,7 @@ namespace TwitchDropsBot.WinForms
 
         private static string ShortenText(string? text, int maxLength)
         {
-            var value = string.IsNullOrWhiteSpace(text) ? "Unknown error" : text.Trim();
+            var value = string.IsNullOrWhiteSpace(text) ? L("tab.inventory.unknownError") : text.Trim();
             return value.Length <= maxLength ? value : value[..maxLength] + "...";
         }
 
@@ -2175,23 +2334,23 @@ namespace TwitchDropsBot.WinForms
             var first = campaignItems[0];
             var lines = new List<string>
             {
-                $"Game: {first.GameName}",
-                $"Campaign: {first.CampaignName}"
+                L("tab.tooltip.game", first.GameName),
+                L("tab.tooltip.campaign", first.CampaignName)
             };
 
             if (endsAt.HasValue)
             {
-                lines.Add($"Ends: {FormatInventoryDateTime(endsAt.Value)}");
+                lines.Add(L("tab.tooltip.ends", FormatInventoryDateTime(endsAt.Value)));
             }
 
             if (campaignLevelItem != null)
             {
-                lines.Add($"Progress: {BuildProgressText(campaignLevelItem)}");
-                lines.Add($"Status: {campaignLevelItem.StatusText}");
+                lines.Add(L("tab.tooltip.progress", BuildProgressText(campaignLevelItem)));
+                lines.Add(L("tab.tooltip.status", LocalizationService.InventoryStatus(campaignLevelItem.StatusText)));
             }
             else
             {
-                lines.Add($"Drops: {campaignItems.Count(item => !item.IsCampaignLevel)}");
+                lines.Add(L("tab.tooltip.drops", campaignItems.Count(item => !item.IsCampaignLevel)));
             }
 
             AppendAccountAndDetailsLines(lines, campaignLevelItem ?? first);
@@ -2208,24 +2367,24 @@ namespace TwitchDropsBot.WinForms
         {
             var lines = new List<string>
             {
-                $"Game: {item.GameName}",
-                $"Campaign: {item.CampaignName}"
+                L("tab.tooltip.game", item.GameName),
+                L("tab.tooltip.campaign", item.CampaignName)
             };
 
             if (item.EndsAt.HasValue)
             {
-                lines.Add($"Ends: {FormatInventoryDateTime(item.EndsAt.Value)}");
+                lines.Add(L("tab.tooltip.ends", FormatInventoryDateTime(item.EndsAt.Value)));
             }
 
-            lines.Add($"Progress: {BuildProgressText(item)}");
-            lines.Add($"Status: {item.StatusText}");
+            lines.Add(L("tab.tooltip.progress", BuildProgressText(item)));
+            lines.Add(L("tab.tooltip.status", LocalizationService.InventoryStatus(item.StatusText)));
 
             AppendAccountAndDetailsLines(lines, item);
             AppendCampaignNoteLine(lines, item.CampaignId);
 
             if (item.LastAwardedAt.HasValue)
             {
-                lines.Add($"Last awarded: {FormatInventoryDateTime(item.LastAwardedAt.Value)}");
+                lines.Add(L("tab.tooltip.lastAwarded", FormatInventoryDateTime(item.LastAwardedAt.Value)));
             }
 
             return string.Join(Environment.NewLine, lines);
@@ -2235,19 +2394,19 @@ namespace TwitchDropsBot.WinForms
         {
             if (item.IsAccountConnected.HasValue || item.NeedsAccountLink)
             {
-                var linkState = item.IsAccountConnected == true ? "linked" : "not linked";
-                lines.Add($"Account: {linkState}");
+                var linkState = item.IsAccountConnected == true ? L("tab.tooltip.linked") : L("tab.tooltip.notLinked");
+                lines.Add(L("tab.tooltip.account", linkState));
                 if (item.NeedsAccountLink)
                 {
                     lines.Add(string.IsNullOrWhiteSpace(item.AccountLinkURL)
-                        ? "Account link required"
-                        : $"Link account: {item.AccountLinkURL}");
+                        ? L("tab.tooltip.linkRequired")
+                        : L("tab.tooltip.linkAccount", item.AccountLinkURL));
                 }
             }
 
             if (!string.IsNullOrWhiteSpace(item.DetailsURL))
             {
-                lines.Add($"Details: {item.DetailsURL}");
+                lines.Add(L("tab.tooltip.details", item.DetailsURL));
             }
         }
 
@@ -2255,17 +2414,17 @@ namespace TwitchDropsBot.WinForms
         {
             if (item.RequiredMinutes > 0)
             {
-                return $"{item.CurrentMinutes}/{item.RequiredMinutes} min";
+                return L("tab.progress.minutes", item.CurrentMinutes, item.RequiredMinutes);
             }
 
-            return item.CurrentMinutes > 0 ? $"{item.CurrentMinutes} min" : "n/a";
+            return item.CurrentMinutes > 0 ? L("tab.progress.minutesOnly", item.CurrentMinutes) : L("tab.progress.na");
         }
 
         private static string FormatInventoryDate(DateTime value)
         {
             if (value == DateTime.MinValue)
             {
-                return "unknown";
+                return L("tab.date.unknown");
             }
 
             return value.ToLocalTime().ToString("yyyy-MM-dd");
@@ -2275,7 +2434,7 @@ namespace TwitchDropsBot.WinForms
         {
             if (value == DateTime.MinValue)
             {
-                return "unknown";
+                return L("tab.date.unknown");
             }
 
             return value.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
@@ -2932,7 +3091,7 @@ namespace TwitchDropsBot.WinForms
         {
             try
             {
-                if (!_initialized || IsDisposedOrDisposing())
+                if (!_initialized || IsDisposedOrDisposing() || _suppressFilterEvents)
                 {
                     return;
                 }

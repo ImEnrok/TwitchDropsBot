@@ -17,12 +17,14 @@ namespace TwitchDropsBot.WinForms
         private readonly Label _statusLabel;
         private IReadOnlyList<RewardHistoryEntry> _entries = Array.Empty<RewardHistoryEntry>();
 
+        private static string L(string key, params object[] args) => LocalizationService.T(key, args);
+
         public RewardHistoryForm(string? login = null, RewardHistoryStore? historyStore = null)
         {
             _login = string.IsNullOrWhiteSpace(login) ? null : login.Trim();
             _historyStore = historyStore ?? new RewardHistoryStore();
 
-            Text = _login is null ? "Reward history" : $"Reward history - {_login}";
+            Text = _login is null ? L("history.title") : L("history.titleWithLogin", _login);
             StartPosition = FormStartPosition.CenterParent;
             FormBorderStyle = FormBorderStyle.Sizable;
             MinimizeBox = false;
@@ -40,12 +42,12 @@ namespace TwitchDropsBot.WinForms
                 HideSelection = false,
                 GridLines = true
             };
-            _historyListView.Columns.Add("Time", 150);
-            _historyListView.Columns.Add("Game", 130);
-            _historyListView.Columns.Add("Campaign", 160);
-            _historyListView.Columns.Add("Item", 160);
-            _historyListView.Columns.Add("Source", 95);
-            _historyListView.Columns.Add("Code", 150);
+            _historyListView.Columns.Add(L("history.column.time"), 150);
+            _historyListView.Columns.Add(L("history.column.game"), 130);
+            _historyListView.Columns.Add(L("history.column.campaign"), 160);
+            _historyListView.Columns.Add(L("history.column.item"), 160);
+            _historyListView.Columns.Add(L("history.column.source"), 95);
+            _historyListView.Columns.Add(L("history.column.code"), 150);
             _historyListView.SelectedIndexChanged += (_, _) => UpdateCopyButtonState();
 
             _statusLabel = new Label
@@ -72,21 +74,21 @@ namespace TwitchDropsBot.WinForms
             _closeButton = new Button
             {
                 Name = "rewardHistoryCloseButton",
-                Text = "Close",
+                Text = L("history.button.close"),
                 AutoSize = true,
                 MinimumSize = new Size(85, 28)
             };
             _refreshButton = new Button
             {
                 Name = "rewardHistoryRefreshButton",
-                Text = "Refresh",
+                Text = L("history.button.refresh"),
                 AutoSize = true,
                 MinimumSize = new Size(85, 28)
             };
             _exportCsvButton = new Button
             {
                 Name = "rewardHistoryExportCsvButton",
-                Text = "Export CSV",
+                Text = L("history.button.exportCsv"),
                 AutoSize = true,
                 MinimumSize = new Size(100, 28),
                 Enabled = false
@@ -94,7 +96,7 @@ namespace TwitchDropsBot.WinForms
             _copyCodeButton = new Button
             {
                 Name = "rewardHistoryCopyCodeButton",
-                Text = "Copy code",
+                Text = L("history.button.copyCode"),
                 AutoSize = true,
                 MinimumSize = new Size(100, 28),
                 Enabled = false
@@ -120,6 +122,7 @@ namespace TwitchDropsBot.WinForms
         protected override void OnShown(EventArgs e)
         {
             base.OnShown(e);
+            ThemeManager.Apply(this);
             RefreshEntries();
         }
 
@@ -181,8 +184,8 @@ namespace TwitchDropsBot.WinForms
 
                 var count = _entries.Count;
                 _statusLabel.Text = count == 0
-                    ? "No reward history entries yet."
-                    : $"{count} {(count == 1 ? "entry" : "entries")}";
+                    ? L("history.empty")
+                    : L(count == 1 ? "history.count.one" : "history.count.other", count);
                 _exportCsvButton.Enabled = count > 0;
                 UpdateCopyButtonState();
             }
@@ -190,7 +193,7 @@ namespace TwitchDropsBot.WinForms
             {
                 _entries = Array.Empty<RewardHistoryEntry>();
                 _historyListView.Items.Clear();
-                _statusLabel.Text = "Unable to load reward history.";
+                _statusLabel.Text = L("history.loadFailed");
                 _exportCsvButton.Enabled = false;
                 UpdateCopyButtonState();
             }
@@ -236,14 +239,14 @@ namespace TwitchDropsBot.WinForms
             try
             {
                 Clipboard.SetText(code);
-                _statusLabel.Text = "Reward code copied to clipboard.";
+                _statusLabel.Text = L("history.copied");
             }
             catch (Exception)
             {
                 MessageBox.Show(
                     this,
-                    "Unable to copy the reward code to the clipboard. Please try again.",
-                    "Reward history",
+                    L("history.copyFailed"),
+                    L("history.title"),
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Warning);
             }
@@ -255,7 +258,7 @@ namespace TwitchDropsBot.WinForms
             {
                 using var dialog = new SaveFileDialog
                 {
-                    Title = "Export reward history",
+                    Title = L("history.export.title"),
                     Filter = "CSV files (*.csv)|*.csv|All files (*.*)|*.*",
                     DefaultExt = "csv",
                     AddExtension = true,
@@ -273,14 +276,14 @@ namespace TwitchDropsBot.WinForms
 
                 _historyStore.ExportCsv(dialog.FileName, _entries);
                 var count = _entries.Count;
-                _statusLabel.Text = $"Exported {count} {(count == 1 ? "entry" : "entries")}.";
+                _statusLabel.Text = L(count == 1 ? "history.exported.one" : "history.exported.other", count);
             }
             catch (Exception ex)
             {
                 MessageBox.Show(
                     this,
-                    "Unable to export reward history. " + ex.Message,
-                    "Reward history",
+                    L("history.exportFailed", ex.Message),
+                    L("history.title"),
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Error);
             }

@@ -20,13 +20,26 @@ namespace TwitchDropsBot.WinForms
         static void Main(string[] args)
         {
             var launchArguments = LaunchArguments.Parse(args);
+            var configFilePath = ConfigPathHelper.GetConfigFilePath("config.json"); // bot dynamic config
+            var settingsManager = new SettingsManager(configFilePath);
+            try
+            {
+                var startupSettings = settingsManager.Read();
+                LocalizationService.SetLanguage(startupSettings.Language);
+                ThemeManager.ApplyTheme(ThemeManager.ParseMode(startupSettings.Theme));
+            }
+            catch
+            {
+                LocalizationService.SetLanguage("en");
+                ThemeManager.ApplyTheme(ThemeMode.System);
+            }
 
             // Prevent multiple instances (they would fight over the same accounts and log files)
             using var singleInstance = new Mutex(true, "TwitchDropsBot.SingleInstance", out var isNewInstance);
 
             if (!isNewInstance)
             {
-                MessageBox.Show("TwitchDropsBot is already running.", "TwitchDropsBot",
+                MessageBox.Show(LocalizationService.T("app.alreadyRunning"), LocalizationService.T("app.title"),
                     MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
@@ -37,8 +50,6 @@ namespace TwitchDropsBot.WinForms
 
             var configuration = builder.Build();
 
-            var configFilePath = ConfigPathHelper.GetConfigFilePath("config.json"); // bot dynamic config
-            
             var botBuilder = new ConfigurationBuilder()
                 .AddJsonFile(configFilePath, optional: false, reloadOnChange: true);
 
@@ -76,7 +87,6 @@ namespace TwitchDropsBot.WinForms
             services.AddTransient<MainForm>();
 
 
-            var settingsManager = new SettingsManager(configFilePath);
             services.AddSingleton(settingsManager);
 
             using var provider = services.BuildServiceProvider();

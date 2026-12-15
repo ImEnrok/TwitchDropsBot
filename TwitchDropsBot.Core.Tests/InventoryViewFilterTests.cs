@@ -193,6 +193,36 @@ public class InventoryViewFilterTests
     }
 
     [Fact]
+    public void Apply_FilterEarned_ExcludesGameEventsSection()
+    {
+        var items = new[]
+        {
+            Item("earned", section: InventoryViewSection.Earned),
+            Item("event", section: InventoryViewSection.GameEvents, gameName: "Game events", campaignName: "Game event drops")
+        };
+
+        Assert.Equal(new[] { "earned" }, InventoryViewFilter.Apply(items, null, InventoryStatusFilter.Earned).Select(item => item.Id));
+        Assert.Equal(new[] { "earned", "event" }, InventoryViewFilter.Apply(items, null, InventoryStatusFilter.All).Select(item => item.Id));
+        Assert.Empty(InventoryViewFilter.Apply(items, null, InventoryStatusFilter.InProgress).Where(item => item.Id == "event"));
+        Assert.Empty(InventoryViewFilter.Apply(items, null, InventoryStatusFilter.ReadyToClaim).Where(item => item.Id == "event"));
+        Assert.Empty(InventoryViewFilter.Apply(items, null, InventoryStatusFilter.Claimed).Where(item => item.Id == "event"));
+    }
+
+    [Fact]
+    public void Apply_Search_MatchesGameEventsByGameOrCampaignName()
+    {
+        var items = new[]
+        {
+            Item("event", section: InventoryViewSection.GameEvents, name: "Event Drop", gameName: "Game events", campaignName: "Game event drops"),
+            Item("other", name: "Other")
+        };
+
+        Assert.Equal(new[] { "event" }, InventoryViewFilter.Apply(items, "game events", InventoryStatusFilter.All).Select(item => item.Id));
+        Assert.Equal(new[] { "event" }, InventoryViewFilter.Apply(items, "GAME EVENT DROPS", InventoryStatusFilter.All).Select(item => item.Id));
+        Assert.Equal(new[] { "event" }, InventoryViewFilter.Apply(items, "event drop", InventoryStatusFilter.All).Select(item => item.Id));
+    }
+
+    [Fact]
     public void Apply_SearchWithNoMatch_ReturnsEmpty()
     {
         var items = new[] { Item("relic", name: "Relic Chest") };

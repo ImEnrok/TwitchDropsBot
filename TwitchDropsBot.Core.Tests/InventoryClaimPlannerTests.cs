@@ -341,6 +341,36 @@ public class InventoryClaimPlannerTests
         Assert.Same(pending, reward);
     }
 
+    [Fact]
+    public void Create_GameEventDrops_AreIgnoredByClaimPlanner()
+    {
+        var inventory = new Inventory
+        {
+            GameEventDropsConnection = new UserDropRewardConnection
+            {
+                Edges = new List<UserDropRewardEdge>
+                {
+                    new()
+                    {
+                        Node = new UserDropReward
+                        {
+                            Id = "event-1",
+                            Name = "Event Drop",
+                            IsConnected = true,
+                            TotalCount = 1
+                        }
+                    }
+                }
+            }
+        };
+
+        var plan = InventoryClaimPlanner.Create(inventory);
+
+        Assert.Empty(plan.Drops);
+        Assert.Empty(plan.EarnedRewards);
+        Assert.Equal(0, plan.SkippedDropCount);
+    }
+
     private static DropCampaign CreateCampaign(params TimeBasedDrop[] drops)
     {
         return CreateCampaign(true, drops);
