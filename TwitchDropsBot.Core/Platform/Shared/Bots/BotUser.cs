@@ -87,6 +87,48 @@ public abstract class BotUser : INotifyPropertyChanged
         }
     }
 
+    private BotIdleReason _idleReason;
+    public BotIdleReason IdleReason
+    {
+        get => _idleReason;
+        set
+        {
+            if (_idleReason != value)
+            {
+                _idleReason = value;
+                OnPropertyChanged();
+            }
+        }
+    }
+
+    private DateTime? _nextCycleAt;
+    public DateTime? NextCycleAt
+    {
+        get => _nextCycleAt;
+        set
+        {
+            if (_nextCycleAt != value)
+            {
+                _nextCycleAt = value;
+                OnPropertyChanged();
+            }
+        }
+    }
+
+    private DateTime? _lastErrorAt;
+    public DateTime? LastErrorAt
+    {
+        get => _lastErrorAt;
+        set
+        {
+            if (_lastErrorAt != value)
+            {
+                _lastErrorAt = value;
+                OnPropertyChanged();
+            }
+        }
+    }
+
     private DateTime? _pausedUntilUtc;
 
     /// <summary>UTC instant until which farming is manually paused, or null when not manually paused.</summary>

@@ -438,6 +438,10 @@ namespace TwitchDropsBot.WinForms
                 if (propertyName == nameof(TwitchUser.Status) ||
                     propertyName == nameof(TwitchUser.StatusMessage) ||
                     propertyName == nameof(TwitchUser.LastError) ||
+                    propertyName == nameof(TwitchUser.LastErrorAt) ||
+                    propertyName == nameof(TwitchUser.IdleReason) ||
+                    propertyName == nameof(TwitchUser.NextCycleAt) ||
+                    propertyName == nameof(TwitchUser.CheckingCampaign) ||
                     propertyName == nameof(TwitchUser.CurrentCampaign) ||
                     propertyName == nameof(TwitchUser.CurrentTimeBasedDrop))
                 {
@@ -778,7 +782,15 @@ namespace TwitchDropsBot.WinForms
                     var drop = twitchUser.CurrentTimeBasedDrop?.Name ?? "N/A";
                     return ($"Watching: {game} / {drop}", Color.ForestGreen);
                 case BotStatus.Seeking:
-                    return (string.IsNullOrWhiteSpace(message) ? "Seeking drop..." : $"Seeking: {message}", SystemColors.ControlText);
+                    if (!string.IsNullOrWhiteSpace(message))
+                    {
+                        return ($"Seeking: {message}", SystemColors.ControlText);
+                    }
+
+                    var checking = twitchUser.CheckingCampaign?.Trim();
+                    return (string.IsNullOrWhiteSpace(checking)
+                        ? "Seeking drop..."
+                        : $"Seeking: checking {checking}", SystemColors.ControlText);
                 case BotStatus.Paused:
                     return (string.IsNullOrWhiteSpace(message) ? "Paused" : $"Paused: {message}", Color.DarkOrange);
                 case BotStatus.AuthRequired:
@@ -788,10 +800,25 @@ namespace TwitchDropsBot.WinForms
                     return (string.IsNullOrWhiteSpace(errorText) ? "Error" : $"Error: {errorText}", Color.Firebrick);
                 default:
                     var idleText = "Idle";
-                    var detail = !string.IsNullOrWhiteSpace(error) ? error : message;
-                    if (!string.IsNullOrWhiteSpace(detail))
+                    var reasonText = BotIdleReasonText.Describe(twitchUser.IdleReason);
+                    if (!string.IsNullOrWhiteSpace(reasonText))
                     {
-                        idleText += $": {detail}";
+                        if (twitchUser.IdleReason == BotIdleReason.Error && !string.IsNullOrWhiteSpace(error))
+                        {
+                            idleText += $": {error}";
+                        }
+                        else
+                        {
+                            idleText += $": {reasonText}";
+                        }
+                    }
+                    else
+                    {
+                        var detail = !string.IsNullOrWhiteSpace(error) ? error : message;
+                        if (!string.IsNullOrWhiteSpace(detail))
+                        {
+                            idleText += $": {detail}";
+                        }
                     }
 
                     return (idleText, SystemColors.ControlText);
@@ -832,6 +859,22 @@ namespace TwitchDropsBot.WinForms
                 if (!string.IsNullOrWhiteSpace(message) && !text.Contains(message, StringComparison.Ordinal))
                 {
                     tooltip += Environment.NewLine + message;
+                }
+
+                var lastError = twitchUser.LastError?.Trim();
+                if (!string.IsNullOrWhiteSpace(lastError) &&
+                    !tooltip.Contains(lastError, StringComparison.Ordinal))
+                {
+                    var errorLine = twitchUser.LastErrorAt.HasValue
+                        ? $"Last error ({FormatInventoryDateTime(twitchUser.LastErrorAt.Value)}): {lastError}"
+                        : $"Last error: {lastError}";
+                    tooltip += Environment.NewLine + errorLine;
+                }
+
+                if (twitchUser.NextCycleAt.HasValue)
+                {
+                    tooltip += Environment.NewLine +
+                               $"Next cycle: {twitchUser.NextCycleAt.Value.ToLocalTime():HH:mm:ss}";
                 }
 
                 currentTabPage.ToolTipText = tooltip;
@@ -2022,7 +2065,16 @@ namespace TwitchDropsBot.WinForms
             return value.Length <= maxLength ? value : value[..maxLength] + "...";
         }
 
-        private static string BuildCampaignToolTip(
+        private void AppendCampaignNoteLine(List<string> lines, string? campaignId)
+        {
+            var note = twitchUser.GetCampaignNote(campaignId);
+            if (note is not null)
+            {
+                lines.Add(note.ToTooltipText());
+            }
+        }
+
+        private string BuildCampaignToolTip(
             IReadOnlyList<InventoryViewItem> campaignItems,
             InventoryViewItem? campaignLevelItem,
             DateTime? endsAt)
@@ -2051,10 +2103,15 @@ namespace TwitchDropsBot.WinForms
 
             AppendAccountAndDetailsLines(lines, campaignLevelItem ?? first);
 
+            var noteCampaignId = campaignItems
+                .Select(item => item.CampaignId)
+                .FirstOrDefault(id => !string.IsNullOrWhiteSpace(id));
+            AppendCampaignNoteLine(lines, noteCampaignId);
+
             return string.Join(Environment.NewLine, lines);
         }
 
-        private static string BuildDropToolTip(InventoryViewItem item)
+        private string BuildDropToolTip(InventoryViewItem item)
         {
             var lines = new List<string>
             {
@@ -2071,6 +2128,7 @@ namespace TwitchDropsBot.WinForms
             lines.Add($"Status: {item.StatusText}");
 
             AppendAccountAndDetailsLines(lines, item);
+            AppendCampaignNoteLine(lines, item.CampaignId);
 
             if (item.LastAwardedAt.HasValue)
             {
@@ -2084,7 +2142,8 @@ namespace TwitchDropsBot.WinForms
         {
             if (item.IsAccountConnected.HasValue || item.NeedsAccountLink)
             {
-                lines.Add($"Account: {(item.IsAccountConnected == true ? "linked" : "not linked")}");
+                var linkState = item.IsAccountConnected == true ? "linked" : "not linked";
+                lines.Add($"Account: {linkState}");
                 if (item.NeedsAccountLink)
                 {
                     lines.Add(string.IsNullOrWhiteSpace(item.AccountLinkURL)

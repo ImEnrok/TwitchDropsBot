@@ -2,7 +2,7 @@
 
 public static class ConfigPathHelper
 {
-    public static string GetConfigFilePath(string fileName)
+    public static string GetConfigDirectory()
     {
         var insideDockerEnv = Environment.GetEnvironmentVariable("INSIDE_DOCKER");
         var isInsideDocker = !string.IsNullOrEmpty(insideDockerEnv) && insideDockerEnv.ToLower() == "true";
@@ -13,7 +13,13 @@ public static class ConfigPathHelper
 
         if (!Directory.Exists(directory))
             Directory.CreateDirectory(directory);
-        
+
+        return directory;
+    }
+
+    public static string GetConfigFilePath(string fileName)
+    {
+        var directory = GetConfigDirectory();
         var path = Path.Combine(directory, fileName);
         
         if (!File.Exists(path))

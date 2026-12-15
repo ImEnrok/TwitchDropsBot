@@ -11,7 +11,6 @@ public abstract class BaseBot<TUser> where TUser : BotUser
     private const string AuthRequiredStatusMessage =
         "Account token is invalid or expired. Re-authenticate and press Reload.";
 
-    private static readonly TimeSpan ErrorNotificationCooldown = TimeSpan.FromMinutes(30);
     private static readonly TimeSpan ShortSwitchDelayMin = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan ShortSwitchDelayMax = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan TransientDelayMin = TimeSpan.FromSeconds(10);
@@ -19,9 +18,6 @@ public abstract class BaseBot<TUser> where TUser : BotUser
     private static readonly TimeSpan MaxTransientDelay = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan PausedPollInterval = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan PausedTickInterval = TimeSpan.FromMinutes(5);
-
-    private readonly Dictionary<string, DateTime> _lastErrorNotificationsUtc = new(StringComparer.Ordinal);
-    private readonly object _errorNotificationLock = new();
 
     public TUser BotUser;
     public IOptionsMonitor<BotSettings> BotSettings;
@@ -72,29 +68,6 @@ public abstract class BaseBot<TUser> where TUser : BotUser
         return delay;
     }
 
-    private bool TryReserveErrorNotification(string message, DateTime utcNow)
-    {
-        lock (_errorNotificationLock)
-        {
-            foreach (var expired in _lastErrorNotificationsUtc
-                         .Where(pair => utcNow - pair.Value >= ErrorNotificationCooldown)
-                         .Select(pair => pair.Key)
-                         .ToList())
-            {
-                _lastErrorNotificationsUtc.Remove(expired);
-            }
-
-            if (_lastErrorNotificationsUtc.TryGetValue(message, out var lastSentUtc) &&
-                utcNow - lastSentUtc < ErrorNotificationCooldown)
-            {
-                return false;
-            }
-
-            _lastErrorNotificationsUtc[message] = utcNow;
-            return true;
-        }
-    }
-
     public async Task StartBot()
     {
         var token = BotUser.CancellationTokenSource?.Token ?? CancellationToken.None;
@@ -107,6 +80,8 @@ public abstract class BaseBot<TUser> where TUser : BotUser
             while (!token.IsCancellationRequested)
             {
                 var closedAfterError = false;
+                BotUser.NextCycleAt = null;
+                BotUser.IdleReason = BotIdleReason.None;
 
                 try
                 {
@@ -114,8 +89,10 @@ public abstract class BaseBot<TUser> where TUser : BotUser
                     {
                         BotUser.Close();
                         BotUser.RetryAtUtc = null;
-                        BotUser.StatusMessage = BotUser.GetPauseReason(BotSettings.CurrentValue, DateTime.Now)
-                                                ?? FarmSchedule.PausedReason;
+                        var pauseReason = BotUser.GetPauseReason(BotSettings.CurrentValue, DateTime.Now)
+                                          ?? FarmSchedule.PausedReason;
+                        BotUser.StatusMessage = pauseReason;
+                        BotUser.IdleReason = BotIdleReasonText.FromPauseReason(pauseReason);
                         BotUser.Status = BotStatus.Paused;
                         Logger.LogDebug("Bot for {Login} is paused ({Reason}).", BotUser.Login, BotUser.StatusMessage);
 
@@ -123,10 +100,12 @@ public abstract class BaseBot<TUser> where TUser : BotUser
 
                         if (token.IsCancellationRequested)
                         {
+                            BotUser.IdleReason = BotIdleReason.None;
                             break;
                         }
 
                         BotUser.StatusMessage = null;
+                        BotUser.IdleReason = BotIdleReason.None;
                         if (BotUser.Status == BotStatus.Paused)
                         {
                             BotUser.Status = BotStatus.Idle;
@@ -136,6 +115,9 @@ public abstract class BaseBot<TUser> where TUser : BotUser
                     }
 
                     await StartAsync();
+                    BotUser.LastError = null;
+                    BotUser.LastErrorAt = null;
+                    BotUser.IdleReason = BotIdleReason.CycleFinished;
                     waitingTime = TimeSpan.FromSeconds(20);
                 }
                 catch (NoBroadcasterOrNoCampaignLeft ex)
@@ -143,22 +125,39 @@ public abstract class BaseBot<TUser> where TUser : BotUser
                     Logger.LogDebug(ex.Message);
                     Logger.LogDebug($"Waiting {BotSettings.CurrentValue.WaitingSeconds} seconds before trying again.");
                     waitingTime = TimeSpan.FromSeconds(BotSettings.CurrentValue.WaitingSeconds);
+                    if (BotUser.IdleReason is BotIdleReason.None or BotIdleReason.CycleFinished)
+                    {
+                        BotUser.IdleReason = BotIdleReason.NothingToWatch;
+                    }
                 }
                 catch (StreamOffline ex)
                 {
                     waitingTime = GetShortSwitchDelay();
+                    BotUser.IdleReason = BotIdleReason.StreamOffline;
                     Logger.LogDebug(ex.Message);
                     Logger.LogDebug("Waiting {Seconds:F1} seconds before switching...", waitingTime.TotalSeconds);
                 }
                 catch (WrongCategoryException ex)
                 {
                     waitingTime = GetShortSwitchDelay();
+                    BotUser.IdleReason = BotIdleReason.Switching;
                     Logger.LogDebug(ex.Message);
                     Logger.LogDebug("Waiting {Seconds:F1} seconds before switching...", waitingTime.TotalSeconds);
                 }
                 catch (CurrentDropSessionChanged ex)
                 {
                     waitingTime = GetShortSwitchDelay();
+                    if (BotUser.IsPausedNow(BotSettings.CurrentValue, DateTime.Now))
+                    {
+                        var pauseReason = BotUser.GetPauseReason(BotSettings.CurrentValue, DateTime.Now)
+                                          ?? FarmSchedule.PausedReason;
+                        BotUser.IdleReason = BotIdleReasonText.FromPauseReason(pauseReason);
+                    }
+                    else
+                    {
+                        BotUser.IdleReason = BotIdleReason.DropSessionChanged;
+                    }
+
                     Logger.LogDebug(ex.Message);
                     Logger.LogDebug("Waiting {Seconds:F1} seconds before switching...", waitingTime.TotalSeconds);
                 }
@@ -169,9 +168,11 @@ public abstract class BaseBot<TUser> where TUser : BotUser
 
                     waitingTime = GetTransientDelay(ex.RetryAfter);
                     BotUser.LastError = ex.Message;
+                    BotUser.LastErrorAt = DateTime.UtcNow;
                     BotUser.StatusMessage =
                         $"Twitch is temporarily unavailable: {ex.Message} Retrying in {(int)Math.Ceiling(waitingTime.TotalSeconds)}s.";
                     BotUser.RetryAtUtc = DateTime.UtcNow + waitingTime;
+                    BotUser.IdleReason = BotIdleReason.Error;
                     BotUser.Status = BotStatus.Error;
                     Logger.LogWarning("Twitch transient error for {Login}: {Message} Retrying in {Seconds:F1}s.",
                         BotUser.Login, ex.Message, waitingTime.TotalSeconds);
@@ -183,7 +184,9 @@ public abstract class BaseBot<TUser> where TUser : BotUser
                     // Close the watch session and clear progress before marking the final AuthRequired state.
                     BotUser.Close();
                     BotUser.LastError = ex.Message;
+                    BotUser.LastErrorAt = DateTime.UtcNow;
                     BotUser.RetryAtUtc = null;
+                    BotUser.IdleReason = BotIdleReason.AuthRequired;
                     BotUser.StatusMessage = AuthRequiredStatusMessage;
                     BotUser.Status = BotStatus.AuthRequired;
 
@@ -191,17 +194,15 @@ public abstract class BaseBot<TUser> where TUser : BotUser
                     {
                         authNotificationSent = true;
 
-                        if (BotSettings.CurrentValue.NotifyOnAuth)
+                        try
                         {
-                            try
-                            {
-                                await NotifyError("AUTH REQUIRED", AuthRequiredStatusMessage);
-                            }
-                            catch (Exception notifyEx)
-                            {
-                                Logger.LogWarning(notifyEx,
-                                    "Failed to send authentication notification for {Login}", BotUser.Login);
-                            }
+                            await NotificationService.SendAuthNotification(BotUser, AuthRequiredStatusMessage);
+                        }
+                        catch (Exception notifyEx)
+                        {
+                            Logger.LogWarning(
+                                "Failed to send authentication notification for {Login} ({ErrorType}).",
+                                BotUser.Login, notifyEx.GetType().Name);
                         }
                     }
 
@@ -209,6 +210,7 @@ public abstract class BaseBot<TUser> where TUser : BotUser
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested)
                 {
+                    BotUser.IdleReason = BotIdleReason.None;
                     Logger.LogDebug("Bot loop cancelled for {Login}", BotUser.Login);
                     break;
                 }
@@ -219,22 +221,22 @@ public abstract class BaseBot<TUser> where TUser : BotUser
 
                     waitingTime = TimeSpan.FromSeconds(BotSettings.CurrentValue.WaitingSeconds);
                     BotUser.LastError = ex.Message;
+                    BotUser.LastErrorAt = DateTime.UtcNow;
                     BotUser.StatusMessage = $"Error: {ex.Message}";
                     BotUser.RetryAtUtc = DateTime.UtcNow + waitingTime;
+                    BotUser.IdleReason = BotIdleReason.Error;
                     BotUser.Status = BotStatus.Error;
                     Logger.LogError(ex, ex.Message);
 
-                    if (BotSettings.CurrentValue.NotifyOnError &&
-                        TryReserveErrorNotification(ex.Message, DateTime.UtcNow))
+                    try
                     {
-                        try
-                        {
-                            await NotifyError("ERROR", ex.Message);
-                        }
-                        catch (Exception notifyEx)
-                        {
-                            Logger.LogWarning(notifyEx, "Failed to send error notification for {Login}", BotUser.Login);
-                        }
+                        await NotifyError("ERROR", ex.Message);
+                    }
+                    catch (Exception notifyEx)
+                    {
+                        Logger.LogWarning(
+                            "Failed to send error notification for {Login} ({ErrorType}).",
+                            BotUser.Login, notifyEx.GetType().Name);
                     }
                 }
 
@@ -243,11 +245,13 @@ public abstract class BaseBot<TUser> where TUser : BotUser
                     BotUser.Close();
                 }
 
+                BotUser.NextCycleAt = DateTime.UtcNow + waitingTime;
                 await Task.Delay(waitingTime, token);
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
+            BotUser.IdleReason = BotIdleReason.None;
             Logger.LogDebug("Bot loop cancelled for {Login}", BotUser.Login);
         }
         finally
@@ -256,6 +260,8 @@ public abstract class BaseBot<TUser> where TUser : BotUser
             {
                 BotUser.Close();
                 BotUser.Status = BotStatus.Idle;
+                BotUser.NextCycleAt = null;
+                BotUser.IdleReason = BotIdleReason.None;
             }
         }
     }

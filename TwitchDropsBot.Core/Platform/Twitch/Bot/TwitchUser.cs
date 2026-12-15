@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -145,6 +146,107 @@ public class TwitchUser : BotUser
         }
     }
     
+    public ConcurrentDictionary<string, CampaignNote> CampaignNotes { get; } = new(StringComparer.Ordinal);
+
+    private IReadOnlyList<AbstractCampaign> _availableCampaigns = Array.Empty<AbstractCampaign>();
+    public IReadOnlyList<AbstractCampaign> AvailableCampaigns
+    {
+        get => _availableCampaigns;
+        set
+        {
+            if (!ReferenceEquals(_availableCampaigns, value))
+            {
+                _availableCampaigns = value ?? Array.Empty<AbstractCampaign>();
+                OnPropertyChanged();
+            }
+        }
+    }
+
+    private DateTime? _availableCampaignsUpdatedAt;
+    public DateTime? AvailableCampaignsUpdatedAt
+    {
+        get => _availableCampaignsUpdatedAt;
+        set
+        {
+            if (_availableCampaignsUpdatedAt != value)
+            {
+                _availableCampaignsUpdatedAt = value;
+                OnPropertyChanged();
+            }
+        }
+    }
+
+    private string? _checkingCampaign;
+    public string? CheckingCampaign
+    {
+        get => _checkingCampaign;
+        set
+        {
+            if (_checkingCampaign != value)
+            {
+                _checkingCampaign = value;
+                OnPropertyChanged();
+            }
+        }
+    }
+
+    private IReadOnlyList<DropProgressInfo> _currentDropsProgress = Array.Empty<DropProgressInfo>();
+    public IReadOnlyList<DropProgressInfo> CurrentDropsProgress
+    {
+        get => _currentDropsProgress;
+        set
+        {
+            if (!ReferenceEquals(_currentDropsProgress, value))
+            {
+                _currentDropsProgress = value ?? Array.Empty<DropProgressInfo>();
+                OnPropertyChanged();
+            }
+        }
+    }
+
+    public void NoteCampaign(AbstractCampaign? campaign, CampaignNoteKind kind, string? detail = null)
+    {
+        if (campaign is null)
+        {
+            return;
+        }
+
+        var key = !string.IsNullOrWhiteSpace(campaign.Id)
+            ? campaign.Id.Trim()
+            : (campaign.Name ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(key))
+        {
+            return;
+        }
+
+        CampaignNotes[key] = new CampaignNote(kind, DateTime.UtcNow, detail);
+        OnPropertyChanged(nameof(CampaignNotes));
+    }
+
+    public CampaignNote? GetCampaignNote(string? campaignId)
+    {
+        if (string.IsNullOrWhiteSpace(campaignId))
+        {
+            return null;
+        }
+
+        return CampaignNotes.TryGetValue(campaignId.Trim(), out var note) ? note : null;
+    }
+
+    private void ClearCampaignState()
+    {
+        if (!CampaignNotes.IsEmpty)
+        {
+            CampaignNotes.Clear();
+            OnPropertyChanged(nameof(CampaignNotes));
+        }
+
+        CheckingCampaign = null;
+        CurrentDropsProgress = Array.Empty<DropProgressInfo>();
+        AvailableCampaigns = Array.Empty<AbstractCampaign>();
+        AvailableCampaignsUpdatedAt = null;
+    }
+
     public ITwitchWatchManager WatchManager { get; }
 
     public TwitchUser(
@@ -280,6 +382,9 @@ public class TwitchUser : BotUser
         Status = BotStatus.Idle;
         StatusMessage = null;
         LastError = null;
+        LastErrorAt = null;
+        IdleReason = BotIdleReason.None;
+        NextCycleAt = null;
         RetryAtUtc = null;
         CurrentCampaign = null;
         CurrentTimeBasedDrop = null;
@@ -287,6 +392,7 @@ public class TwitchUser : BotUser
         CurrentDropCurrentSession = null;
         CurrentMinutesWatched = null;
         RequiredMinutesWatched = null;
+        ClearCampaignState();
     }
 
     private async Task RunBotLoopAsync()
@@ -333,5 +439,6 @@ public class TwitchUser : BotUser
         Status = BotStatus.Idle;
         CurrentMinutesWatched = null;
         RequiredMinutesWatched = null;
+        ClearCampaignState();
     }
 }

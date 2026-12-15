@@ -87,6 +87,31 @@ public class TwitchBot : BaseBot<TwitchUser>
         return _botSettings.CurrentValue?.AvoidGames ?? new List<string>();
     }
 
+    private void UpdateAvailableCampaigns(IEnumerable<AbstractCampaign> campaigns)
+    {
+        BotUser.AvailableCampaigns = campaigns
+            .Where(campaign => campaign is not null)
+            .ToList();
+        BotUser.AvailableCampaignsUpdatedAt = DateTime.UtcNow;
+    }
+
+    private Task NotifyNewCampaignAsync(AbstractCampaign campaign)
+    {
+        if (campaign is null)
+        {
+            return Task.CompletedTask;
+        }
+
+        var gameName = campaign.Game?.DisplayName ?? campaign.Game?.Name ?? "Unknown Game";
+        var detailsUrl = (campaign as DropCampaign)?.DetailsURL;
+        return NotificationService.SendNewCampaignNotification(
+            BotUser,
+            campaign.Name ?? "Unknown Campaign",
+            gameName,
+            campaign.Id,
+            detailsUrl);
+    }
+
     protected override async Task OnPausedTickAsync()
     {
         try
@@ -160,7 +185,16 @@ public class TwitchBot : BaseBot<TwitchUser>
         }
 
         // Campaigns without game information cannot be matched or watched safely.
+        var nullGameCampaignList = thingsToWatch.Where(campaign => campaign is null || campaign.Game is null).ToList();
         var nullGameCampaigns = thingsToWatch.RemoveAll(campaign => campaign is null || campaign.Game is null);
+        foreach (var nullGameCampaign in nullGameCampaignList)
+        {
+            if (nullGameCampaign is not null)
+            {
+                BotUser.NoteCampaign(nullGameCampaign, CampaignNoteKind.CategoryNotFound);
+            }
+        }
+
         if (nullGameCampaigns > 0)
         {
             Logger.LogInformation("Removing {count} campaign(s) with no game information...", nullGameCampaigns);
@@ -175,6 +209,10 @@ public class TwitchBot : BaseBot<TwitchUser>
             if (avoidedCampaigns > 0)
             {
                 Logger.LogInformation("Removing {count} campaign(s) matching avoided games...", avoidedCampaigns);
+                if (thingsToWatch.Count == 0)
+                {
+                    BotUser.IdleReason = BotIdleReason.NothingToWatch;
+                }
             }
         }
 
@@ -182,15 +220,25 @@ public class TwitchBot : BaseBot<TwitchUser>
             campaign.EndAt.HasValue && campaign.EndAt.Value.ToLocalTime().AddHours(1) < now);
 
         Logger.LogInformation($"Removing {finishedCampaigns.Count} finished campaigns...");
+        var finishedCampaignList = thingsToWatch
+            .Where(campaign => finishedCampaigns.Any(finished => finished.Id == campaign.Id))
+            .ToList();
+        foreach (var finishedCampaign in finishedCampaignList)
+        {
+            BotUser.NoteCampaign(finishedCampaign, CampaignNoteKind.Completed);
+        }
+
         thingsToWatch.RemoveAll(campaign => finishedCampaigns.Any(finished => finished.Id == campaign.Id));
 
         BotUser.Inventory = inventory;
         BotUser.Status = BotStatus.Seeking;
+        BotUser.IdleReason = BotIdleReason.None;
 
         await CheckForClaim(inventory);
         await RefreshInventoryAsync(claimRewards: false);
 
         var seedAttempted = false;
+        UpdateAvailableCampaigns(thingsToWatch);
 
         if (thingsToWatch.Count == 0)
         {
@@ -200,6 +248,8 @@ public class TwitchBot : BaseBot<TwitchUser>
             if (seededCampaign is not null)
             {
                 thingsToWatch.Add(seededCampaign);
+                UpdateAvailableCampaigns(thingsToWatch);
+                await NotifyNewCampaignAsync(seededCampaign);
             }
             else
             {
@@ -209,6 +259,14 @@ public class TwitchBot : BaseBot<TwitchUser>
 
         if (BotUser.OnlyConnectedAccounts)
         {
+            foreach (var dropCampaign in thingsToWatch.OfType<DropCampaign>())
+            {
+                if (!dropCampaign.CanReceiveRewards())
+                {
+                    BotUser.NoteCampaign(dropCampaign, CampaignNoteKind.NotConnected);
+                }
+            }
+
             thingsToWatch.RemoveAll(x =>
                 x is DropCampaign dropCampaign && !dropCampaign.CanReceiveRewards());
         }
@@ -250,6 +308,14 @@ public class TwitchBot : BaseBot<TwitchUser>
 
         // Proactively look for new campaigns of favourite games that are not in the list yet
         await TryDiscoverNewCampaignsAsync(thingsToWatch);
+        UpdateAvailableCampaigns(thingsToWatch);
+        foreach (var availableCampaign in thingsToWatch)
+        {
+            if (availableCampaign is not null)
+            {
+                await NotifyNewCampaignAsync(availableCampaign);
+            }
+        }
 
         TimeBasedDrop? timeBasedDrop = null;
         DropCurrentSession? dropCurrentSession = null;
@@ -284,6 +350,8 @@ public class TwitchBot : BaseBot<TwitchUser>
                 if (seededCampaign is not null)
                 {
                     thingsToWatch.Add(seededCampaign);
+                    UpdateAvailableCampaigns(thingsToWatch);
+                    await NotifyNewCampaignAsync(seededCampaign);
                 }
                 else
                 {
@@ -404,6 +472,8 @@ public class TwitchBot : BaseBot<TwitchUser>
         BotUser.CurrentCampaign = campaign;
         BotUser.CurrentBroadcaster = broadcaster;
         BotUser.CurrentDropCurrentSession = dropCurrentSession;
+        BotUser.CheckingCampaign = null;
+        BotUser.IdleReason = BotIdleReason.None;
 
         BotUser.Status = BotStatus.Watching;
         Logger.LogInformation(
@@ -1022,6 +1092,7 @@ public class TwitchBot : BaseBot<TwitchUser>
             var uniqueKey = $"twitch-{BotUser.Login}-{campaign.Id}";
             var itemImage = dropCurrentRewardGroup.Rewards?.FirstOrDefault()?.ThumbnailURL ?? campaign.Game?.BoxArtUrl ?? string.Empty;
             var dropsProgress = await GetTwitchProgressListAsync(broadcaster, campaign, dropCurrentRewardGroup);
+            BotUser.CurrentDropsProgress = dropsProgress;
             await NotificationService.SendOrUpdateProgressNotification(
                 BotUser,
                 campaign.Game?.DisplayName ?? campaign.Game?.Name ?? "Unknown Game",
@@ -1140,6 +1211,7 @@ public class TwitchBot : BaseBot<TwitchUser>
                     var uniqueKey = $"twitch-{BotUser.Login}-{campaign.Id}";
                     var itemImage = dropCurrentRewardGroup.Rewards?.FirstOrDefault()?.ThumbnailURL ?? campaign.Game?.BoxArtUrl ?? string.Empty;
                     var dropsProgress = await GetTwitchProgressListAsync(broadcaster, campaign, dropCurrentRewardGroup);
+                    BotUser.CurrentDropsProgress = dropsProgress;
                     await NotificationService.SendOrUpdateProgressNotification(
                         BotUser,
                         campaign.Game?.DisplayName ?? campaign.Game?.Name ?? "Unknown Game",
@@ -1274,7 +1346,10 @@ public class TwitchBot : BaseBot<TwitchUser>
 
         try
         {
-            await NotifyError("WATCH STALLED",
+            await NotificationService.SendStallNotification(
+                BotUser,
+                campaign.Id,
+                campaign.Name ?? "Unknown Campaign",
                 $"No progress for {stallMinutes} minutes while watching {broadcaster.Login} ({campaign.Name}). Restarting the watch session.");
         }
         catch (Exception ex)
@@ -1437,6 +1512,12 @@ public class TwitchBot : BaseBot<TwitchUser>
                     StringComparer.OrdinalIgnoreCase));
         }
 
+        if (campaigns.Count == 0)
+        {
+            BotUser.CheckingCampaign = null;
+            BotUser.IdleReason = BotIdleReason.NothingToWatch;
+        }
+
         foreach (var campaign in campaigns.ToList())
         {
             RunCancellationToken.ThrowIfCancellationRequested();
@@ -1447,9 +1528,12 @@ public class TwitchBot : BaseBot<TwitchUser>
                 continue;
             }
 
+            BotUser.CheckingCampaign = campaign.Name;
+
             if (campaign.Game is null)
             {
                 Logger.LogInformation("Removing campaign {campaignName} because game is null.", campaign.Name);
+                BotUser.NoteCampaign(campaign, CampaignNoteKind.CategoryNotFound);
                 campaigns.Remove(campaign);
                 continue;
             }
@@ -1457,6 +1541,7 @@ public class TwitchBot : BaseBot<TwitchUser>
             if (string.IsNullOrWhiteSpace(campaign.Game.Slug))
             {
                 Logger.LogInformation("Removing campaign {campaignName} because game slug is missing.", campaign.Name);
+                BotUser.NoteCampaign(campaign, CampaignNoteKind.CategoryNotFound);
                 campaigns.Remove(campaign);
                 continue;
             }
@@ -1468,6 +1553,7 @@ public class TwitchBot : BaseBot<TwitchUser>
             {
                 Logger.LogInformation("Campaign {campaignName} already completed from local list, skipping",
                     campaign.Name);
+                BotUser.NoteCampaign(campaign, CampaignNoteKind.Completed);
                 campaigns.Remove(campaign);
                 continue;
             }
@@ -1484,6 +1570,7 @@ public class TwitchBot : BaseBot<TwitchUser>
             if (campaign.Game is null)
             {
                 Logger.LogInformation("Removing campaign {campaignName} because game is null.", campaign.Name);
+                BotUser.NoteCampaign(campaign, CampaignNoteKind.CategoryNotFound);
                 campaigns.Remove(campaign);
                 continue;
             }
@@ -1491,6 +1578,7 @@ public class TwitchBot : BaseBot<TwitchUser>
             if (string.IsNullOrWhiteSpace(campaign.Game.Slug))
             {
                 Logger.LogInformation("Removing campaign {campaignName} because game slug is missing.", campaign.Name);
+                BotUser.NoteCampaign(campaign, CampaignNoteKind.CategoryNotFound);
                 campaigns.Remove(campaign);
                 continue;
             }
@@ -1499,6 +1587,7 @@ public class TwitchBot : BaseBot<TwitchUser>
             {
                 Logger.LogInformation("No time based drops available for this campaign ({campaignName}), skipping",
                     campaign.Name);
+                BotUser.NoteCampaign(campaign, CampaignNoteKind.NoWatchableDrops);
                 campaigns.Remove(campaign);
                 continue;
             }
@@ -1509,6 +1598,7 @@ public class TwitchBot : BaseBot<TwitchUser>
                 if (isCompleted)
                 {
                     Logger.LogInformation("Campaign {campaignName} already completed, skipping", campaign.Name);
+                    BotUser.NoteCampaign(campaign, CampaignNoteKind.Completed);
                     finishedCampaigns.Add(campaign);
                     campaigns.Remove(campaign);
                     continue;
@@ -1545,6 +1635,8 @@ public class TwitchBot : BaseBot<TwitchUser>
                 {
                     Logger.LogInformation("Not enough time to watch this campaign ({campaign.Name}), skipping",
                         campaign.Name);
+                    BotUser.NoteCampaign(campaign, CampaignNoteKind.NotEnoughTime);
+                    BotUser.IdleReason = BotIdleReason.NotEnoughTime;
                     finishedCampaigns.Add(campaign);
                     campaigns.Remove(campaign);
                     continue;
@@ -1558,6 +1650,7 @@ public class TwitchBot : BaseBot<TwitchUser>
                     Logger.LogInformation(
                         "No time based drops found for this campaign ({dropCampaign.Name}), skipping.",
                         dropCampaign.Name);
+                    BotUser.NoteCampaign(dropCampaign, CampaignNoteKind.NoWatchableDrops);
                     campaigns.Remove(campaign);
                     continue;
                 }
@@ -1671,6 +1764,8 @@ public class TwitchBot : BaseBot<TwitchUser>
                                 Logger.LogInformation(
                                     "No live broadcaster found in this group of channels. ({currentGroup}/{channelGroups.Count})",
                                     groupIndex + 1, channelGroups.Count);
+                                BotUser.NoteCampaign(campaign, CampaignNoteKind.NoLiveChannel);
+                                BotUser.IdleReason = BotIdleReason.NoLiveChannel;
                                 return (campaign, tempBroadcaster);
                             }
                         }
@@ -1724,6 +1819,7 @@ public class TwitchBot : BaseBot<TwitchUser>
             {
                 Logger.LogInformation("No game found for slug {slug}; removing campaign {campaignName} from this cycle.",
                     campaign.Game.Slug, campaign.Name);
+                BotUser.NoteCampaign(campaign, CampaignNoteKind.CategoryNotFound);
                 campaigns.Remove(campaign);
                 continue;
             }
@@ -1733,6 +1829,8 @@ public class TwitchBot : BaseBot<TwitchUser>
             {
                 Logger.LogInformation("No streams found for slug {slug}; removing campaign {campaignName} from this cycle.",
                     campaign.Game.Slug, campaign.Name);
+                BotUser.NoteCampaign(campaign, CampaignNoteKind.NoLiveChannel);
+                BotUser.IdleReason = BotIdleReason.NoLiveChannel;
                 campaigns.Remove(campaign);
                 continue;
             }
@@ -1794,6 +1892,8 @@ public class TwitchBot : BaseBot<TwitchUser>
                     "No streamer currently offers campaign {campaignName}, skipping",
                     campaign.Name);
 
+                BotUser.NoteCampaign(campaign, CampaignNoteKind.NoLiveChannel);
+                BotUser.IdleReason = BotIdleReason.NoLiveChannel;
                 return (campaign, null);
             }
 
@@ -1802,10 +1902,16 @@ public class TwitchBot : BaseBot<TwitchUser>
             {
                 broadcaster = edge.Node.Broadcaster;
             }
+            else
+            {
+                BotUser.NoteCampaign(campaign, CampaignNoteKind.NoLiveChannel);
+                BotUser.IdleReason = BotIdleReason.NoLiveChannel;
+            }
 
             return (campaign, broadcaster);
         }
 
+        BotUser.CheckingCampaign = null;
         return (null, null);
     }
 
@@ -1841,6 +1947,7 @@ public class TwitchBot : BaseBot<TwitchUser>
             // Twitch refuses claims for unlinked games; campaigns that need no link are claimed as usual.
             if (!dropCampaignInProgress.CanReceiveRewards())
             {
+                BotUser.NoteCampaign(dropCampaignInProgress, CampaignNoteKind.NotConnected);
                 continue;
             }
 
@@ -2000,6 +2107,7 @@ public class TwitchBot : BaseBot<TwitchUser>
             if (!ClaimConfirmation.IsDropClaimConfirmed(refreshedInventory, dropCampaignInProgress, timeBasedDrop))
             {
                 _unconfirmedDropClaims.MarkUnconfirmed(dropInstanceId);
+                BotUser.NoteCampaign(dropCampaignInProgress, CampaignNoteKind.WatchedNotClaimed);
                 Logger.LogWarning(
                     "Claim of {ItemName} for {CampaignName} was not confirmed (status {Status}, isUserAccountConnected {IsUserAccountConnected}). Skipping it for 8 hours.",
                     itemName, dropCampaignInProgress.Name, attempt.Payload?.Status, attempt.Payload?.IsUserAccountConnected);
@@ -2014,7 +2122,7 @@ public class TwitchBot : BaseBot<TwitchUser>
             var gameName = dropCampaignInProgress.Game?.DisplayName ?? dropCampaignInProgress.Game?.Name ?? "Unknown Game";
             var uniqueKey = $"twitch-{BotUser.Login}-{dropCampaignInProgress.Id}";
             Logger.LogInformation("Claimed {ItemName} for {CampaignName}", itemName, dropCampaignInProgress.Name);
-            await NotificationService.SendClaimNotification(BotUser, gameName, dropCampaignInProgress.Name, itemName, itemImage, uniqueKey, isLastDrop: isLastDrop);
+            await NotificationService.SendClaimNotification(BotUser, gameName, dropCampaignInProgress.Name, itemName, itemImage, uniqueKey, isLastDrop: isLastDrop, dropInstanceId: dropInstanceId);
         }
     }
 }
