@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Twitch Drops Bot 1.4.0 - Automatic Twitch Drops farming for Windows, Linux and Docker</title>
+<meta name="description" content="Twitch Drops Bot 1.4.0: automatic Twitch Drops farming for Windows, Linux and Docker. Modern live console UI, multi-account support, notifications, deadline-aware scheduling, headless Console and Docker. Working in 2026.">
+<meta property="og:title" content="Twitch Drops Bot 1.4.0">
+<meta property="og:description" content="Automatic Twitch Drops farming for Windows, Linux and Docker. Working in 2026.">
+<meta property="og:type" content="website">
+<meta property="og:image" content="https://imenrok.github.io/TwitchDropsBot/social-preview.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%239146FF'/%3E%3Cpath d='M32 12c8 10 14 17 14 25a14 14 0 0 1-28 0c0-8 6-15 14-25z' fill='white'/%3E%3C/svg%3E">
+<style>
+  :root { --bg:#0a0e17; --panel:#101625; --card:#151b2b; --border:#262e45; --text:#eef1f9; --muted:#a0a9c0; --brand:#9146ff; --brand2:#b58cff; --amber:#f6b24a; --success:#3ddc97; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:radial-gradient(circle at 78% 4%, rgba(145,70,255,.24), transparent 36%), var(--bg); color:var(--text); font-family:'Segoe UI', system-ui, -apple-system, sans-serif; line-height:1.6; }
+  a { color:var(--brand2); text-decoration:none; }
+  a:hover { text-decoration:underline; }
+  .wrap { max-width:1120px; margin:0 auto; padding:0 22px; }
+  header { border-bottom:1px solid var(--border); background:rgba(10,14,23,.85); backdrop-filter:blur(12px); position:sticky; top:0; z-index:10; }
+  .nav { display:flex; align-items:center; justify-content:space-between; gap:18px; padding:14px 0; }
+  .brand { display:flex; align-items:center; gap:12px; font-weight:800; font-size:20px; color:var(--text); }
+  .logo { width:38px; height:38px; border-radius:11px; background:linear-gradient(135deg,#b58cff,#6b3bd6); display:grid; place-items:center; }
+  .logo svg { width:22px; height:22px; }
+  .badge { font-size:12px; font-weight:700; padding:3px 9px; border:1px solid var(--border); border-radius:999px; color:var(--muted); background:rgba(255,255,255,.04); }
+  nav.links { display:flex; flex-wrap:wrap; gap:18px; font-size:14px; }
+  nav.links a { color:var(--muted); }
+  .hero { padding:70px 0 44px; display:grid; grid-template-columns:1.05fr .95fr; gap:44px; align-items:center; }
+  .eyebrow { display:inline-block; font-size:13px; font-weight:700; color:var(--brand2); background:rgba(145,70,255,.15); border:1px solid rgba(145,70,255,.4); padding:5px 12px; border-radius:999px; margin-bottom:18px; }
+  h1 { font-size:52px; line-height:1.08; margin:0 0 18px; letter-spacing:-1.2px; }
+  .lead { font-size:19px; color:var(--muted); margin:0 0 26px; max-width:600px; }
+  .actions { display:flex; flex-wrap:wrap; gap:12px; margin-bottom:18px; }
+  .btn { display:inline-flex; align-items:center; gap:9px; padding:13px 22px; border-radius:12px; font-weight:700; font-size:15px; border:1px solid var(--border); color:var(--text); background:var(--card); }
+  .btn.primary { background:var(--amber); color:#1a1206; border-color:var(--amber); }
+  .btn:hover { text-decoration:none; transform:translateY(-1px); }
+  .meta { color:var(--muted); font-size:13px; }
+  .hero-art { position:relative; }
+  .hero-art img { width:100%; display:block; border-radius:20px; border:1px solid var(--border); box-shadow:0 30px 80px rgba(0,0,0,.45); }
+  section { padding:54px 0; }
+  h2 { font-size:32px; margin:0 0 12px; letter-spacing:-.5px; }
+  .sub { color:var(--muted); margin:0 0 28px; max-width:760px; }
+  .grid { display:grid; grid-template-columns:repeat(3, 1fr); gap:16px; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:16px; padding:20px; }
+  .card h3 { margin:0 0 8px; font-size:17px; }
+  .card p { margin:0; color:var(--muted); font-size:14px; }
+  .icon { width:34px; height:34px; border-radius:10px; background:rgba(145,70,255,.16); border:1px solid rgba(145,70,255,.36); display:grid; place-items:center; color:var(--brand2); font-weight:800; margin-bottom:12px; }
+  .shot { background:var(--card); border:1px solid var(--border); border-radius:18px; padding:12px; margin-bottom:20px; }
+  .shot img { width:100%; display:block; border-radius:10px; }
+  .shot figcaption { color:var(--muted); font-size:13px; padding:10px 6px 2px; text-align:center; }
+  details { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:14px 18px; margin-top:10px; }
+  summary { cursor:pointer; font-weight:700; }
+  .faq-item { border-top:1px solid var(--border); padding:18px 0; }
+  .faq-item:first-child { border-top:0; }
+  .faq-item h3 { margin:0 0 6px; font-size:17px; }
+  .faq-item p { margin:0; color:var(--muted); font-size:15px; }
+  .download { background:linear-gradient(135deg, rgba(145,70,255,.18), rgba(21,27,43,.9)); border:1px solid rgba(145,70,255,.35); border-radius:22px; padding:34px; display:flex; align-items:center; justify-content:space-between; gap:26px; flex-wrap:wrap; }
+  .download h2 { margin:0 0 6px; }
+  .download p { margin:0; color:var(--muted); }
+  .checks { display:flex; flex-wrap:wrap; gap:10px; margin-top:16px; }
+  .check { font-size:13px; color:var(--muted); border:1px solid var(--border); border-radius:999px; padding:5px 12px; background:rgba(255,255,255,.03); }
+  footer { border-top:1px solid var(--border); padding:26px 0 36px; color:var(--muted); font-size:14px; display:flex; justify-content:space-between; gap:18px; flex-wrap:wrap; }
+  @media (max-width: 900px) {
+    .hero { grid-template-columns:1fr; padding-top:42px; }
+    h1 { font-size:40px; }
+    .grid { grid-template-columns:1fr 1fr; }
+  }
+  @media (max-width: 620px) {
+    .grid { grid-template-columns:1fr; }
+    h1 { font-size:34px; }
+    nav.links { display:none; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap nav">
+    <a class="brand" href="#">
+      <span class="logo"><svg viewBox="0 0 64 64" aria-hidden="true"><path d="M32 10c9 11 15 18 15 27a15 15 0 0 1-30 0c0-9 6-16 15-27z" fill="white"/><path d="M34 36l-8 9 12-4z" fill="#7b3fe4"/></svg></span>
+      Twitch Drops Bot <span class="badge">v1.4.0</span>
+    </a>
+    <nav class="links">
+      <a href="#features">Features</a>
+      <a href="#screenshots">Screenshots</a>
+      <a href="#faq">FAQ</a>
+      <a href="https://github.com/ImEnrok/TwitchDropsBot">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main class="wrap">
+  <div class="hero">
+    <div>
+      <span class="eyebrow">Working in 2026 · Windows · Linux · Docker</span>
+      <h1>Twitch Drops Bot</h1>
+      <p class="lead">Automatic Twitch Drops farming with a modern live console, multi-account support, deadline-aware scheduling and a headless Docker mode. No browser required.</p>
+      <div class="actions">
+        <a class="btn primary" href="https://github.com/ImEnrok/TwitchDropsBot/releases/latest">Download for Windows</a>
+        <a class="btn" href="https://github.com/ImEnrok/TwitchDropsBot">View on GitHub</a>
+        <a class="btn" href="https://github.com/ImEnrok/TwitchDropsBot/pkgs/container/twitchdropsbot">Docker image</a>
+      </div>
+      <div class="meta">Open source, MIT License · Updated December 2026 · 906 Core tests</div>
+    </div>
+    <div class="hero-art">
+      <img src="social-preview.png" alt="Twitch Drops Bot 1.4.0 with the official stream-watching seal">
+    </div>
+  </div>
+
+  <section id="features">
+    <h2>Everything you need to farm Drops</h2>
+    <p class="sub">A rebuilt desktop app and a reliable headless core, updated for Twitch changes in 2026.</p>
+    <div class="grid">
+      <div class="card"><div class="icon">UI</div><h3>Pulse live console</h3><p>Six sections, dark and light themes, account cards with live progress, real drop and game artwork, and an official seal on the About page.</p></div>
+      <div class="card"><div class="icon">⏱</div><h3>Deadline-aware scheduling</h3><p>Campaigns that cannot be finished before their deadline are skipped. At-risk campaigns move ahead of campaigns with spare time, while favourite order stays intact.</p></div>
+      <div class="card"><div class="icon">+</div><h3>Auto-seeding and discovery</h3><p>The bot finds live streams with drops enabled for favourite games, seeds new campaigns by watching briefly and ignores subscription-only rewards.</p></div>
+      <div class="card"><div class="icon">#</div><h3>Multi-account</h3><p>Twitch and Kick accounts in one app, with avatars, accounts page, re-login and safe removal. Tokens stay in local config.json.</p></div>
+      <div class="card"><div class="icon">!</div><h3>Notifications</h3><p>Discord webhook, Telegram bot and generic webhook, event toggles, persistent dedupe, condense mode and test messages.</p></div>
+      <div class="card"><div class="icon">✓</div><h3>Reliability fixes</h3><p>Watch-time segment requests, channel campaign checks, inventory fallback, persistent cooldowns, claim confirmation and typed GQL retries.</p></div>
+      <div class="card"><div class="icon">↻</div><h3>Inventory and rewards</h3><p>Tree with In progress and Earned sections, search and filters, details panel, reward history with codes, CSV export, backups and restore.</p></div>
+      <div class="card"><div class="icon">☁</div><h3>Docker and headless</h3><p>Docker image on GHCR with healthcheck and status JSON. Console flags for account setup, diagnostics and monitoring.</p></div>
+      <div class="card"><div class="icon">↑</div><h3>Safe updates</h3><p>In-app update check, SHA-256 verification, validated redirects and automatic cleanup of the temporary update folder.</p></div>
+    </div>
+  </section>
+
+  <section id="screenshots">
+    <h2>Screenshots</h2>
+    <p class="sub">English interface screenshots with account details hidden.</p>
+    <figure class="shot">
+      <img src="screenshots/live_en.png" alt="Twitch Drops Bot Live section, English interface">
+      <figcaption>Live console: watching Dead by Daylight, progress bars, recent events and favourite games.</figcaption>
+    </figure>
+    <figure class="shot">
+      <img src="screenshots/about_en.png" alt="Twitch Drops Bot About page, English interface">
+      <figcaption>About page: version, release date, update check, links and the official stream-watching seal.</figcaption>
+    </figure>
+    <details>
+      <summary>Russian interface preview</summary>
+      <figure class="shot" style="margin-top:14px">
+        <img src="screenshots/live.png" alt="Twitch Drops Bot, Russian interface">
+        <figcaption>Раздел «Эфир»: аккаунты, прогресс, последние события и любимые игры.</figcaption>
+      </figure>
+      <figure class="shot">
+        <img src="screenshots/about.png" alt="Страница О программе, русский интерфейс">
+        <figcaption>Страница «О программе»: версия, дата релиза и тюлень-смотритель эфира.</figcaption>
+      </figure>
+    </details>
+  </section>
+
+  <section id="why">
+    <h2>Why this build still works</h2>
+    <p class="sub">Twitch changes its backend regularly and old drop bots stop counting watch time. This project is maintained for 2026 and includes the fixes that matter in practice.</p>
+    <div class="checks">
+      <span class="check">Watch time counts again</span>
+      <span class="check">GraphQL over HTTPS, no browser</span>
+      <span class="check">App tokens, no Kasada workaround</span>
+      <span class="check">Channel campaign validation</span>
+      <span class="check">Inventory fallback</span>
+      <span class="check">SMARTBOX auto-seeding</span>
+      <span class="check">Subscription-only rewards skipped</span>
+      <span class="check">Persistent seed cooldowns</span>
+      <span class="check">Windows + Linux + Docker</span>
+    </div>
+  </section>
+
+  <section id="faq">
+    <h2>FAQ</h2>
+    <div class="faq-item"><h3>Why are some campaigns skipped?</h3><p>Rewards that require a channel subscription or gift sub are removed, and a campaign with nothing watchable left is skipped. Not enough time campaigns are also skipped until the next check.</p></div>
+    <div class="faq-item"><h3>Why do I see non-favourite games in the inventory?</h3><p>The inventory shows every campaign Twitch returns for the account. The bot watches campaigns of favourite games. Add a game to Favourite games to farm it.</p></div>
+    <div class="faq-item"><h3>What happens if seeding a game fails?</h3><p>The failed attempt is saved in bot-cooldowns.json for 60 minutes and survives a restart. If the campaign appears in the inventory during that time, the bot farms it immediately.</p></div>
+    <div class="faq-item"><h3>Where are logs and config stored?</h3><p>Near TwitchDropsBot.WinForms.exe by default: config.json, bot-cooldowns.json and logs. In Docker they live in the mounted config and logs volumes.</p></div>
+    <div class="faq-item"><h3>Can I use browser cookies or web tokens?</h3><p>No. Browser tokens hit a Kasada integrity check outside the browser. The app uses Twitch device-flow app tokens and GraphQL over HTTPS.</p></div>
+    <div class="faq-item"><h3>Windows SmartScreen shows a warning. Is that normal?</h3><p>The build is not signed with a paid certificate, so SmartScreen may warn about a new executable. Verify SHA-256 against SHA256SUMS.txt from the release or build from source.</p></div>
+  </section>
+
+  <section>
+    <div class="download">
+      <div>
+        <h2>Ready to start farming?</h2>
+        <p>Download the Windows build or pull the Docker image from GHCR.</p>
+      </div>
+      <div class="actions" style="margin:0">
+        <a class="btn primary" href="https://github.com/ImEnrok/TwitchDropsBot/releases/latest">Download 1.4.0</a>
+        <a class="btn" href="https://github.com/ImEnrok/TwitchDropsBot">Source code</a>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="wrap">
+  <span>Twitch Drops Bot · Open source · MIT License</span>
+  <span><a href="https://github.com/ImEnrok/TwitchDropsBot">GitHub repository</a> · <a href="https://github.com/ImEnrok/TwitchDropsBot/releases">Releases</a></span>
+</footer>
+</body>
+</html>

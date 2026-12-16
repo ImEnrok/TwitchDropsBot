@@ -1,6 +1,7 @@
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Windows.Forms;
+using TwitchDropsBot.Core;
 using TwitchDropsBot.Core.Platform.Shared.Bots;
 using TwitchDropsBot.Core.Platform.Twitch.Models;
 using Serilog.Events;
@@ -14,7 +15,8 @@ namespace TwitchDropsBot.WinForms
         Rewards = 2,
         Journal = 3,
         Accounts = 4,
-        Settings = 5
+        Settings = 5,
+        About = 6
     }
 
     internal enum PulseTopState
@@ -162,21 +164,12 @@ namespace TwitchDropsBot.WinForms
             x += titleSize.Width + 8f;
 
             var verFont = PulseTheme.Text(8f, FontStyle.Bold);
-            var verText = "v1.3.0";
+            var verText = "v" + VersionHelper.GetUIVersion(typeof(PulseTopBar).Assembly);
             float verW = g.MeasureString(verText, verFont).Width + 16f;
             var versionRect = new RectangleF(x, (Height - 24) / 2f, verW, 24);
             PulseDraw.FillStrokeRound(g, versionRect, 7f, PulseTheme.Soft(p.Text, p.IsDark ? 14 : 12), p.Border);
             PulseDraw.Text(g, verText, verFont, p.Text2, versionRect, StringAlignment.Center, false, false);
             x += verW + 7f;
-
-            if (Width >= 1120)
-            {
-                var protoText = PulseText.T("proto").ToUpperInvariant();
-                var protoWidth = g.MeasureString(protoText, PulseTheme.Micro).Width + 18f;
-                var protoRect = new RectangleF(x, (Height - 24) / 2f, protoWidth, 24);
-                PulseDraw.FillStrokeRound(g, protoRect, 7f, PulseTheme.Soft(p.Brand, p.IsDark ? 36 : 22), PulseTheme.Soft(p.Brand, p.IsDark ? 72 : 54));
-                PulseDraw.Text(g, protoText, PulseTheme.Micro, p.BrandText, protoRect, StringAlignment.Center, false, false);
-            }
 
             LayoutRects(g);
 
@@ -309,7 +302,8 @@ namespace TwitchDropsBot.WinForms
         private readonly List<(PulseView View, PulseIcon Icon, string Key)> _bottom = new()
         {
             (PulseView.Accounts, PulseIcon.Users, "nav.accounts"),
-            (PulseView.Settings, PulseIcon.Gear, "nav.settings")
+            (PulseView.Settings, PulseIcon.Gear, "nav.settings"),
+            (PulseView.About, PulseIcon.Info, "nav.about")
         };
         private RectangleF _hoverRect;
         private PulseView _selected = PulseView.Live;
@@ -437,7 +431,7 @@ namespace TwitchDropsBot.WinForms
     internal sealed class PulseStatusBar : PulseControlBase
     {
         private string _leftText = string.Empty;
-        private string _rightText = "Версия 1.3.0 · Core 1.3.0";
+        private string _rightText = string.Empty;
 
         public PulseStatusBar()
         {

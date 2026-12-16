@@ -2,6 +2,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Globalization;
 using System.Windows.Forms;
+using TwitchDropsBot.Core;
 
 namespace TwitchDropsBot.WinForms
 {
@@ -386,7 +387,8 @@ namespace TwitchDropsBot.WinForms
             }
             else if (_section == "updates")
             {
-                AddInfoRow(g, cx, cw, ref cy, "settings.updates.current", PulseText.T("settings.updates.currentValue"));
+                var currentVersion = VersionHelper.GetUIVersion(typeof(PulseSettingsPage).Assembly) + " · Core " + VersionHelper.GetCoreVersion();
+                AddInfoRow(g, cx, cw, ref cy, "settings.updates.current", currentVersion);
                 AddActionRow(g, cx, cw, ref cy, "settings.updates.check", "settings.updates.check.desc", "updates:check", "settings.updates.check", primary: true);
                 AddActionRow(g, cx, cw, ref cy, "settings.updates.openRelease", "settings.updates.openRelease.desc", "updates:openRelease", "settings.updates.openRelease");
                 var status = string.IsNullOrWhiteSpace(_updateStatus) ? PulseText.T("settings.updates.idle") : _updateStatus;

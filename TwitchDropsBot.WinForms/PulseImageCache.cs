@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Drawing;
 using System.Net.Http;
 using System.Windows.Forms;
+using TwitchDropsBot.Core;
 
 namespace TwitchDropsBot.WinForms
 {
@@ -21,7 +22,7 @@ namespace TwitchDropsBot.WinForms
         private static HttpClient CreateClient()
         {
             var client = new HttpClient { Timeout = TimeSpan.FromSeconds(12) };
-            client.DefaultRequestHeaders.UserAgent.ParseAdd("TwitchDropsBot/1.3.0");
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("TwitchDropsBot/" + VersionHelper.GetUIVersion(typeof(PulseImageCache).Assembly));
             return client;
         }
 

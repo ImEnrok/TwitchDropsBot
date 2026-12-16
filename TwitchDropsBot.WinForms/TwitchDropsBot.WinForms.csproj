@@ -12,6 +12,7 @@
 
   <ItemGroup>
     <Content Include="images\logo.ico" />
+    <EmbeddedResource Include="images\seal.png" LogicalName="TwitchDropsBot.WinForms.images.seal.png" />
   </ItemGroup>
 
   <ItemGroup>

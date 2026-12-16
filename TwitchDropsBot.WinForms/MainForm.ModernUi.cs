@@ -4,6 +4,7 @@ using System.IO;
 using System.Windows.Forms;
 using Microsoft.Extensions.Logging;
 using Serilog.Events;
+using TwitchDropsBot.Core;
 using TwitchDropsBot.Core.Platform.Shared.Bots;
 using TwitchDropsBot.Core.Platform.Shared.Helpers;
 using TwitchDropsBot.Core.Platform.Shared.Services;
@@ -26,6 +27,7 @@ namespace TwitchDropsBot.WinForms
         private PulseRewardsPage _pulseRewards = null!;
         private PulseAccountsPage _pulseAccounts = null!;
         private PulseSettingsPage _pulseSettings = null!;
+        private PulseAboutPage _pulseAbout = null!;
         private System.Windows.Forms.Timer? _pulseTimer;
         private System.Windows.Forms.Timer? _pulseInventoryTimer;
         private ContextMenuStrip? _pulsePauseMenu;
@@ -92,7 +94,8 @@ namespace TwitchDropsBot.WinForms
             _pulseRewards = new PulseRewardsPage();
             _pulseAccounts = new PulseAccountsPage();
             _pulseSettings = new PulseSettingsPage();
-            foreach (var page in new Control[] { _pulseOverview, _pulseInventory, _pulseJournal, _pulseRewards, _pulseAccounts, _pulseSettings })
+            _pulseAbout = new PulseAboutPage();
+            foreach (var page in new Control[] { _pulseOverview, _pulseInventory, _pulseJournal, _pulseRewards, _pulseAccounts, _pulseSettings, _pulseAbout })
             {
                 page.Visible = false;
                 _pulseContentHost.Controls.Add(page);
@@ -134,6 +137,8 @@ namespace TwitchDropsBot.WinForms
             _pulseSettings.LanguageChanged += lang => UpdatePulseSetting("language", lang);
             _pulseSettings.TextSettingChanged += HandlePulseTextSettingChanged;
             _pulseSettings.ActionRequested += HandlePulseSettingsAction;
+
+            _pulseAbout.ActionRequested += HandlePulseAboutAction;
 
             _pulseTimer = new System.Windows.Forms.Timer { Interval = 700 };
             _pulseTimer.Tick += (_, _) =>
@@ -388,7 +393,9 @@ namespace TwitchDropsBot.WinForms
                 var ago = mins <= 0 ? PulseText.T("justnow") : PulseText.T("minago", mins);
                 left = PulseText.T("status.updated", ago);
             }
-            var right = LocalizationService.IsRussian ? "Версия 1.3.0 · Core 1.3.0" : "Version 1.3.0 · Core 1.3.0";
+            var right = LocalizationService.IsRussian
+                ? $"Версия {VersionHelper.GetUIVersion(typeof(MainForm).Assembly)} · Core {VersionHelper.GetCoreVersion()}"
+                : $"Version {VersionHelper.GetUIVersion(typeof(MainForm).Assembly)} · Core {VersionHelper.GetCoreVersion()}";
             _pulseStatusBar.SetText(left, right);
         }
 
@@ -460,6 +467,7 @@ namespace TwitchDropsBot.WinForms
             _pulseRewards.ApplyTheme();
             _pulseAccounts.ApplyTheme();
             _pulseSettings.ApplyTheme();
+            _pulseAbout.ApplyTheme();
             _pulseTopBar.Invalidate();
             _pulseRail.Invalidate();
             _pulseStatusBar.Invalidate();
@@ -482,6 +490,7 @@ namespace TwitchDropsBot.WinForms
             _pulseRewards.ApplyTheme();
             _pulseAccounts.ApplyTheme();
             _pulseSettings.ApplyTheme();
+            _pulseAbout.ApplyTheme();
             RefreshPulseUi(force: true);
         }
 
@@ -490,7 +499,7 @@ namespace TwitchDropsBot.WinForms
             if (!_pulseInitialized) return;
             _pulseCurrentView = view;
             _pulseRail.SelectedView = view;
-            foreach (var page in new Control[] { _pulseOverview, _pulseInventory, _pulseJournal, _pulseRewards, _pulseAccounts, _pulseSettings })
+            foreach (var page in new Control[] { _pulseOverview, _pulseInventory, _pulseJournal, _pulseRewards, _pulseAccounts, _pulseSettings, _pulseAbout })
                 page.Visible = false;
             Control? active = view switch
             {
@@ -499,6 +508,7 @@ namespace TwitchDropsBot.WinForms
                 PulseView.Journal => _pulseJournal,
                 PulseView.Accounts => _pulseAccounts,
                 PulseView.Settings => _pulseSettings,
+                PulseView.About => _pulseAbout,
                 _ => _pulseOverview
             };
             if (active != null)
@@ -704,6 +714,42 @@ namespace TwitchDropsBot.WinForms
             ReloadSettingsUi();
             RefreshPulseSettingsFromStore();
             RefreshPulseUi(force: true);
+        }
+
+        private void HandlePulseAboutAction(string action)
+        {
+            try
+            {
+                switch (action)
+                {
+                    case "check":
+                        _ = CheckPulseUpdatesAsync();
+                        break;
+                    case "github":
+                        OpenExternalUrl(AboutInfo.RepositoryUrl);
+                        break;
+                    case "releases":
+                        OpenExternalUrl(AboutInfo.ReleasesUrl);
+                        break;
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogWarning(ex, "Pulse about action failed ({Action})", action);
+            }
+        }
+
+        private void OpenExternalUrl(string url)
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogWarning(ex, "Unable to open URL");
+                SetTransientStatus(PulseText.T("about.openFailed"), 4);
+            }
         }
 
         private void HandlePulseSettingsAction(string action, string? value)
@@ -1021,6 +1067,7 @@ namespace TwitchDropsBot.WinForms
             if (_pulseUpdateBusy) return;
             _pulseUpdateBusy = true;
             _pulseSettings.SetUpdateStatus(PulseText.T("settings.updates.checking"));
+            _pulseAbout.SetUpdateStatus(PulseText.T("settings.updates.checking"));
             try
             {
                 var info = await _updateService.CheckAsync();
@@ -1030,17 +1077,23 @@ namespace TwitchDropsBot.WinForms
                 {
                     var v = info.LatestVersion;
                     var ver = $"{v.Major}.{v.Minor}.{v.Build}" + (v.Revision > 0 ? "." + v.Revision : string.Empty);
-                    _pulseSettings.SetUpdateStatus(PulseText.T("settings.updates.available", ver), BuildPulseUpdateNotes(info.Notes));
+                    var available = PulseText.T("settings.updates.available", ver);
+                    _pulseSettings.SetUpdateStatus(available, BuildPulseUpdateNotes(info.Notes));
+                    _pulseAbout.SetUpdateStatus(available);
                 }
                 else
                 {
-                    _pulseSettings.SetUpdateStatus(PulseText.T("settings.updates.uptodate"));
+                    var upToDate = PulseText.T("settings.updates.uptodate");
+                    _pulseSettings.SetUpdateStatus(upToDate);
+                    _pulseAbout.SetUpdateStatus(upToDate);
                 }
             }
             catch (Exception ex)
             {
                 _logger?.LogWarning(ex, "Update check failed");
-                _pulseSettings.SetUpdateStatus(PulseText.T("settings.updates.failed"));
+                var failed = PulseText.T("settings.updates.failed");
+                _pulseSettings.SetUpdateStatus(failed);
+                _pulseAbout.SetUpdateStatus(failed);
             }
             finally
             {
