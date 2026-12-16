@@ -38,21 +38,52 @@ public class TwitchBot : BaseBot<TwitchUser>
     private readonly SemaphoreSlim _inventoryClaimLock = new(1, 1);
     private readonly SemaphoreSlim _inventorySnapshotLock = new(1, 1);
     private readonly RewardHistoryStore _rewardHistoryStore;
+    private readonly BotCooldownStore _cooldowns;
 
     public TwitchBot(
         TwitchUser user,
         ILogger logger,
         NotificationService notificationService,
         IOptionsMonitor<BotSettings> botSettings,
-        RewardHistoryStore? historyStore = null
+        RewardHistoryStore? historyStore = null,
+        BotCooldownStore? cooldownStore = null
     ) : base(user, logger, notificationService, botSettings)
     {
         finishedCampaigns = new List<AbstractCampaign>();
 
         _botSettings = botSettings;
         _rewardHistoryStore = historyStore ?? new RewardHistoryStore();
+        _cooldowns = cooldownStore ?? new BotCooldownStore();
 
         _gamesToCheck = new List<string>();
+        LoadPersistedCooldowns();
+    }
+
+    private string CooldownKey(string kind, string value)
+        => $"{BotUser.Login ?? "account"}|{kind}|{value.Trim()}";
+
+    private void LoadPersistedCooldowns()
+    {
+        try
+        {
+            _cooldowns.PruneExpired(DateTime.UtcNow, TimeSpan.FromDays(7));
+            var login = BotUser.Login ?? "account";
+            var seedPrefix = $"{login}|seed|";
+            foreach (var pair in _cooldowns.GetWithPrefix(seedPrefix))
+            {
+                _seedFailures[pair.Key[seedPrefix.Length..]] = pair.Value;
+            }
+
+            var startPrefix = $"{login}|start|";
+            foreach (var pair in _cooldowns.GetWithPrefix(startPrefix))
+            {
+                _campaignStartFailures[pair.Key[startPrefix.Length..]] = pair.Value;
+            }
+        }
+        catch
+        {
+            // Cooldown persistence is best-effort; never fail bot construction.
+        }
     }
 
     private void RecordRewardHistory(RewardHistoryEntry entry)
@@ -109,6 +140,34 @@ public class TwitchBot : BaseBot<TwitchUser>
             .Where(campaign => campaign is not null)
             .ToList();
         BotUser.AvailableCampaignsUpdatedAt = DateTime.UtcNow;
+    }
+
+    private void LogDeadlineBudgets(IEnumerable<AbstractCampaign> campaigns, Inventory? inventory, DateTime utcNow)
+    {
+        try
+        {
+            var parts = new List<string>();
+            foreach (var campaign in campaigns)
+            {
+                var inProgress = inventory?.DropCampaignsInProgress?
+                    .FirstOrDefault(candidate => candidate is not null && candidate.Id == campaign.Id);
+                var budget = CampaignScheduling.EvaluateBudget(campaign, inProgress, utcNow);
+                if (!budget.HasDeadline)
+                {
+                    parts.Add($"{campaign.Name}: no deadline, need {budget.RemainingMinutes}m");
+                    continue;
+                }
+
+                parts.Add(
+                    $"{campaign.Name}: ends {budget.EndAtUtc:u}, need {budget.RemainingMinutes}m, left {budget.Capacity.TotalMinutes:F0}m, slack {budget.Slack.TotalMinutes:F0}m{(budget.CanFinish ? string.Empty : " SKIP")}");
+            }
+
+            Logger.LogDebug("Deadline budgets: {budgets}", string.Join("; ", parts));
+        }
+        catch (Exception ex)
+        {
+            Logger.LogDebug(ex, "Failed to log deadline budgets");
+        }
     }
 
     private void QueueNewCampaignNotification(AbstractCampaign? campaign)
@@ -172,6 +231,28 @@ public class TwitchBot : BaseBot<TwitchUser>
         {
             throw new TwitchAuthExpiredException(
                 "Twitch token is invalid or expired. Re-authenticate and press Reload.");
+        }
+
+        try
+        {
+            var profileImageUrl = await BotUser.TwitchRepository.FetchCurrentUserProfileImageUrlAsync();
+            if (!string.IsNullOrWhiteSpace(profileImageUrl))
+            {
+                BotUser.ProfileImageUrl = profileImageUrl;
+            }
+        }
+        catch (OperationCanceledException) when (RunCancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (TwitchAuthExpiredException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            // Avatar is cosmetic: never fail the bot cycle because of it.
+            Logger.LogDebug(ex, "Unable to fetch profile image for {Login}", BotUser.Login);
         }
 
         // New cycle starts: clear notes from the previous cycle now that selection is beginning.
@@ -323,35 +404,52 @@ public class TwitchBot : BaseBot<TwitchUser>
         // Assuming you have a list of favorite game names
         var favoriteGameNames = _gamesToCheck;
         var favouriteAliases = _botSettings.CurrentValue?.GameAliases;
+        var nowUtc = DateTime.UtcNow;
 
-        var favouriteCampaigns = thingsToWatch.Where(x => x.Game?.IsFavorite == true).ToList();
-        thingsToWatch.RemoveAll(x => favouriteCampaigns.Contains(x));
-
-        // Re order favouriteCampaigns to match the config file order
-
-        favouriteCampaigns = favouriteCampaigns
-            .Where(x => x.Game is not null)
-            .OrderBy(x =>
-            {
-                var idx = GameNameMatcher.FindMatchIndex(x.Game, favoriteGameNames, favouriteAliases);
-                return idx == -1 ? int.MaxValue : idx;
-            })
-            .ThenBy(x => x.GetEndDate())
-            .ToList();
-
-
-        thingsToWatch = thingsToWatch.OrderBy(x => x.GetEndDate()).ToList();
-
-        // Keep the favourite order from the config: favourite campaigns are already sorted
-        // by the priority list, do not re-sort them by end date.
-
-        thingsToWatch = favouriteCampaigns.Concat(thingsToWatch).ToList();
+        thingsToWatch = CampaignScheduling.OrderByPriority(
+            thingsToWatch, favoriteGameNames, favouriteAliases, inventory, nowUtc);
 
         Logger.LogDebug("Priority queue: {names}",
             string.Join("; ", thingsToWatch.Select(c => $"{c.Name} [{(c.Game?.DisplayName ?? c.Game?.Name)}]")));
+        LogDeadlineBudgets(thingsToWatch, inventory, nowUtc);
 
-        // Proactively look for new campaigns of favourite games that are not in the list yet
-        await TryDiscoverNewCampaignsAsync(thingsToWatch);
+        var activeCampaignIds = inventory?.DropCampaignsInProgress?
+            .Where(campaign => campaign is not null && !string.IsNullOrEmpty(campaign.Id))
+            .Select(campaign => campaign.Id)
+            .ToHashSet(StringComparer.Ordinal)
+            ?? new HashSet<string>(StringComparer.Ordinal);
+
+        var skipDiscoveryForDeadline = thingsToWatch.Any(campaign =>
+        {
+            var inProgress = inventory?.DropCampaignsInProgress?
+                .FirstOrDefault(candidate => candidate is not null && candidate.Id == campaign.Id);
+            var budget = CampaignScheduling.EvaluateBudget(campaign, inProgress, nowUtc);
+            return budget.HasDeadline &&
+                   budget.HasData &&
+                   budget.RemainingMinutes > 0 &&
+                   budget.CanFinish &&
+                   budget.Slack < TimeSpan.FromMinutes(4);
+        });
+
+        if (skipDiscoveryForDeadline)
+        {
+            Logger.LogDebug("Skipping discovery/seeding before a campaign with a tight deadline.");
+        }
+        else
+        {
+            // Proactively look for new campaigns of favourite games that are not in the list yet.
+            await TryDiscoverNewCampaignsAsync(thingsToWatch, activeCampaignIds);
+        }
+
+        // Discovery may append a newly seeded campaign; re-apply priority so it
+        // is not stuck at the tail behind lower-priority campaigns.
+        var afterDiscoveryUtc = DateTime.UtcNow;
+        thingsToWatch = CampaignScheduling.OrderByPriority(
+            thingsToWatch, favoriteGameNames, favouriteAliases, inventory, afterDiscoveryUtc);
+        Logger.LogDebug("Priority queue after discovery: {names}",
+            string.Join("; ", thingsToWatch.Select(c => $"{c.Name} [{(c.Game?.DisplayName ?? c.Game?.Name)}]")));
+        LogDeadlineBudgets(thingsToWatch, inventory, afterDiscoveryUtc);
+
         UpdateAvailableCampaigns(thingsToWatch);
         foreach (var availableCampaign in thingsToWatch)
         {
@@ -464,9 +562,16 @@ public class TwitchBot : BaseBot<TwitchUser>
             {
                 // No progress on this campaign yet: it was never started on this account.
                 // Start it by watching the broadcaster for a couple of minutes, then re-check.
+                // If another queued campaign already has watch progress, prefer it first
+                // instead of spending minutes on unregistered/completed campaigns.
+                var anotherCampaignHasProgress = thingsToWatch.Any(other =>
+                    other is not null &&
+                    other.Id != campaign.Id &&
+                    CampaignScheduling.HasWatchedProgress(inventory, other.Id));
                 if (campaign is DropCampaign dropCampaign &&
                     dropCampaign.Self?.IsAccountConnected != false &&
                     startedCampaigns < 2 &&
+                    !anotherCampaignHasProgress &&
                     !(_campaignStartFailures.TryGetValue(campaign.Id, out var lastStartFailure) &&
                       (DateTime.UtcNow - lastStartFailure).TotalMinutes < 60))
                 {
@@ -477,7 +582,9 @@ public class TwitchBot : BaseBot<TwitchUser>
 
             if (dropCurrentRewardGroup is null)
             {
-                _campaignStartFailures[campaign.Id] = DateTime.UtcNow;
+                var startFailedAt = DateTime.UtcNow;
+                _campaignStartFailures[campaign.Id] = startFailedAt;
+                _cooldowns.Set(CooldownKey("start", campaign.Id), startFailedAt);
                 thingsToWatch.Remove(campaign);
                 continue;
             }
@@ -630,7 +737,8 @@ public class TwitchBot : BaseBot<TwitchUser>
                     // includes campaigns that the channel highlight query omits.
                     var offeredCampaigns = await BotUser.TwitchRepository.FetchDropCampaignsProgressAsync(broadcaster);
 
-                    if (offeredCampaigns is null || offeredCampaigns.Count == 0)
+                    if (offeredCampaigns is null ||
+                        !offeredCampaigns.Any(CampaignScheduling.HasWatchableReward))
                     {
                         Logger.LogDebug(
                             "No seedable drop campaign on {broadcaster} ({gameName}), skipping channel",
@@ -670,9 +778,11 @@ public class TwitchBot : BaseBot<TwitchUser>
                         return seededCampaign;
                     }
 
-                    // Watched this channel, but Twitch hasn't registered the campaign yet РІР‚вЂќ
+                    // Watched this channel, but Twitch hasn't registered the campaign yet -
                     // it should show up in the Inventory within a few minutes.
-                    _seedFailures[normalizedGameName] = DateTime.UtcNow;
+                    var seedFailedAt = DateTime.UtcNow;
+                    _seedFailures[normalizedGameName] = seedFailedAt;
+                    _cooldowns.Set(CooldownKey("seed", normalizedGameName), seedFailedAt);
                     return null;
                 }
                 catch (StreamOffline)
@@ -713,8 +823,10 @@ public class TwitchBot : BaseBot<TwitchUser>
     private async Task<AbstractCampaign?> TrySeedNewCampaignAsync()
     {
         var seedingStartedAt = DateTime.UtcNow;
+        var gamesToTry = CampaignScheduling.SelectFallbackSeedingGames(
+            _gamesToCheck, _seedFailures, seedingStartedAt);
 
-        foreach (var gameName in _gamesToCheck)
+        foreach (var gameName in gamesToTry)
         {
             RunCancellationToken.ThrowIfCancellationRequested();
 
@@ -741,17 +853,14 @@ public class TwitchBot : BaseBot<TwitchUser>
     // Proactively look for new campaigns of favourite games that are not in the current
     // watch list yet (e.g. brand new campaigns never watched on this account). Checks at
     // most one game per 15 minutes and caps the time spent per call.
-    private async Task TryDiscoverNewCampaignsAsync(List<AbstractCampaign> thingsToWatch)
+    private async Task TryDiscoverNewCampaignsAsync(
+        List<AbstractCampaign> thingsToWatch,
+        IReadOnlySet<string> activeCampaignIds)
     {
         var discoveryAliases = _botSettings.CurrentValue?.GameAliases;
-        var missingGames = _gamesToCheck
-            .Where(gameName => !thingsToWatch.Any(campaign =>
-                campaign?.Game is not null &&
-                GameNameMatcher.Matches(campaign.Game, new[] { gameName }, discoveryAliases)))
-            .OrderBy(gameName => _discoveryGameChecks.TryGetValue(gameName.Trim(), out var lastCheck)
-                ? lastCheck
-                : DateTime.MinValue)
-            .ToList();
+        var now = DateTime.UtcNow;
+        var missingGames = CampaignScheduling.SelectDiscoveryGames(
+            _gamesToCheck, thingsToWatch, discoveryAliases, _discoveryGameChecks, _seedFailures, now, activeCampaignIds);
 
         var discoveryStartedAt = DateTime.UtcNow;
 
@@ -759,20 +868,6 @@ public class TwitchBot : BaseBot<TwitchUser>
         {
             RunCancellationToken.ThrowIfCancellationRequested();
             var gameKey = gameName.Trim();
-
-            if (_discoveryGameChecks.TryGetValue(gameKey, out var lastCheck) &&
-                (DateTime.UtcNow - lastCheck).TotalMinutes < 15)
-            {
-                continue;
-            }
-
-            // A recent seeding attempt for this game didn't register a campaign РІР‚вЂќ
-            // give it a rest before burning more watch time on it.
-            if (_seedFailures.TryGetValue(gameKey, out var lastFailure) &&
-                (DateTime.UtcNow - lastFailure).TotalMinutes < 60)
-            {
-                continue;
-            }
 
             if ((DateTime.UtcNow - discoveryStartedAt).TotalMinutes > 4)
             {
@@ -783,9 +878,16 @@ public class TwitchBot : BaseBot<TwitchUser>
 
             var seededCampaign = await TrySeedCampaignForGameAsync(gameName);
 
-            if (seededCampaign is not null && thingsToWatch.All(campaign => campaign.Id != seededCampaign.Id))
+            if (seededCampaign is not null)
             {
-                thingsToWatch.Add(seededCampaign);
+                if (thingsToWatch.All(campaign => campaign.Id != seededCampaign.Id))
+                {
+                    thingsToWatch.Add(seededCampaign);
+                }
+
+                // Start watching the newly seeded campaign now instead of spending more
+                // minutes probing other missing favourites first.
+                break;
             }
         }
     }
@@ -1681,26 +1783,24 @@ public class TwitchBot : BaseBot<TwitchUser>
                 Logger.LogError(e, e.Message);
             }
 
-            // Todo: check if we got enough time
-            var inProgressCampaign = inventory?.DropCampaignsInProgress?.FirstOrDefault(x => x.Id == campaign.Id);
-            var activeDrop = inProgressCampaign?.TimeBasedDrops?.FirstOrDefault(x => (x.Self?.CurrentMinutesWatched ?? 0) < x.RequiredMinutesWatched) 
-                             ?? campaign.TimeBasedDrops.FirstOrDefault();
-
-            if (activeDrop != null && campaign.EndAt.HasValue)
+            var inProgressCampaign = inventory?.DropCampaignsInProgress?
+                .FirstOrDefault(candidate => candidate is not null && candidate.Id == campaign.Id);
+            var deadlineBudget = CampaignScheduling.EvaluateBudget(
+                campaign, inProgressCampaign, DateTime.UtcNow);
+            if (deadlineBudget.HasDeadline &&
+                deadlineBudget.HasData &&
+                deadlineBudget.RemainingMinutes > 0 &&
+                !deadlineBudget.CanFinish)
             {
-                var minutesLeft = (campaign.EndAt.Value - DateTime.UtcNow).TotalMinutes;
-                var currentWatched = activeDrop.Self?.CurrentMinutesWatched ?? 0;
-                
-                if (minutesLeft < (activeDrop.RequiredMinutesWatched - currentWatched))
-                {
-                    Logger.LogInformation("Not enough time to watch this campaign ({campaign.Name}), skipping",
-                        campaign.Name);
-                    BotUser.NoteCampaign(campaign, CampaignNoteKind.NotEnoughTime);
-                    BotUser.IdleReason = BotIdleReason.NotEnoughTime;
-                    finishedCampaigns.Add(campaign);
-                    campaigns.Remove(campaign);
-                    continue;
-                }
+                Logger.LogInformation(
+                    "Not enough time to watch this campaign ({campaign.Name}): needs {RemainingMinutes} min, {CapacityMinutes:F0} min left, skipping",
+                    campaign.Name, deadlineBudget.RemainingMinutes, deadlineBudget.Capacity.TotalMinutes);
+                BotUser.NoteCampaign(campaign, CampaignNoteKind.NotEnoughTime);
+                BotUser.IdleReason = BotIdleReason.NotEnoughTime;
+                // Do not persist as "finished" permanently: if the schedule or availability changes
+                // while the campaign is still active, it may become feasible on a later cycle.
+                campaigns.Remove(campaign);
+                continue;
             }
 
             if (campaign is DropCampaign dropCampaign)

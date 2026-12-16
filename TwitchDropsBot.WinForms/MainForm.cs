@@ -98,11 +98,10 @@ namespace TwitchDropsBot.WinForms
             }
 
             InitializeComponent();
-            InitializeAdditionalUiControls();
+            InitializeModernUi();
             this.FormClosing += MainForm_FormClosing;
             this.FormClosed += MainForm_FormClosed;
             this.Shown += MainForm_Shown;
-            tabControl1.ControlRemoved += TabControl1_ControlRemoved;
             var uiVersion = TwitchDropsBot.Core.VersionHelper.GetUIVersion(Assembly.GetExecutingAssembly());
             var coreVersion = TwitchDropsBot.Core.VersionHelper.GetCoreVersion();
             this.Text = $"TwitchDropsBot - UI: {uiVersion} | Core: {coreVersion}";
@@ -146,7 +145,7 @@ namespace TwitchDropsBot.WinForms
 
                 var twitchUser = _userFactory.CreateTwitchUser(userSettings, true);
                 _twitchUsers.Add(twitchUser);
-                tabControl1.TabPages.Add(CreateTabPage(twitchUser));
+                AttachPulseUser(twitchUser);
                 _ = StartUserBotAsync(twitchUser);
             }
 
@@ -201,19 +200,7 @@ namespace TwitchDropsBot.WinForms
                 ThemeManager.ApplyTheme(ThemeManager.ParseMode(settings.Theme));
                 ThemeManager.Apply(this);
                 ThemeManager.ApplyToolStrip(contextMenuStrip1);
-                if (_statusErrorLabel != null && !_statusErrorLabel.IsDisposed)
-                {
-                    _statusErrorLabel.ForeColor = ThemeManager.ErrorColor;
-                }
-
-                foreach (var tab in _twitchUserTabs.Values.ToList())
-                {
-                    if (tab != null && !tab.IsDisposed && !tab.Disposing)
-                    {
-                        tab.ApplyAppearance();
-                    }
-                }
-
+                ApplyPulseTheme();
                 RebuildTrayMenu();
             }
             catch (Exception ex)
@@ -243,56 +230,13 @@ namespace TwitchDropsBot.WinForms
         {
             try
             {
-                groupBox1.Text = L("main.group.settings");
-                checkBoxFavourite.Text = L("main.check.onlyFavourite");
-                checkBoxStartup.Text = L("main.check.startup");
-                checkBoxMinimizeInTray.Text = L("main.check.minimizeInTray");
-                checkBoxConnectedAccounts.Text = L("main.check.onlyConnected");
-                buttonUp.Text = L("main.button.up");
-                buttonDown.Text = L("main.button.down");
-                buttonAdd.Text = L("main.button.add");
-                buttonDelete.Text = L("main.button.delete");
-                buttonAddNewAccount.Text = L("main.button.addNewAccount");
-                buttonPutInTray.Text = L("main.button.putInTray");
-
-                _buttonSettings.Text = L("main.button.settings");
-                _buttonOpenLogs.Text = L("main.button.openLogs");
-                _buttonOpenConfig.Text = L("main.button.openConfig");
-                _buttonReloginAccount.Text = L("main.button.relogin");
-                _buttonEnableDisabled.Text = L("main.button.enable");
-
-                if (_accountToolTip != null)
-                {
-                    _accountToolTip.SetToolTip(_buttonToggleAccount, L("main.tooltip.toggleAccount"));
-                    _accountToolTip.SetToolTip(_buttonReloginAccount, L("main.tooltip.relogin"));
-                    _accountToolTip.SetToolTip(_buttonEnableDisabled, L("main.tooltip.enableDisabled"));
-                }
-
                 if (notifyIcon1 != null)
                 {
                     notifyIcon1.BalloonTipTitle = L("app.title");
                     notifyIcon1.BalloonTipText = L("main.tray.balloonText");
                 }
-
-                if (_placeholderTabPage != null && !_placeholderTabPage.IsDisposed)
-                {
-                    _placeholderTabPage.Text = L("main.placeholder.tab");
-                    if (_placeholderLabel != null && !_placeholderLabel.IsDisposed)
-                    {
-                        _placeholderLabel.Text = L("main.placeholder.text");
-                    }
-                }
-
-                UpdateAccountControlsState();
+                ApplyPulseLocalization();
                 UpdateAggregateStatus();
-                foreach (var tab in _twitchUserTabs.Values.ToList())
-                {
-                    if (tab != null && !tab.IsDisposed && !tab.Disposing)
-                    {
-                        tab.RefreshLocalization();
-                    }
-                }
-
                 RebuildTrayMenu();
             }
             catch (Exception ex)
@@ -507,8 +451,6 @@ namespace TwitchDropsBot.WinForms
                     WindowState = FormWindowState.Maximized;
 
                 _restoredSelectedTabIndex = normalized.SelectedTabIndex;
-                if (tabControl1.TabPages.Count > 0)
-                    tabControl1.SelectedIndex = Math.Clamp(_restoredSelectedTabIndex, 0, tabControl1.TabPages.Count - 1);
             }
             catch (Exception ex)
             {
@@ -531,7 +473,7 @@ namespace TwitchDropsBot.WinForms
                 WindowState = WindowState == FormWindowState.Maximized
                     ? UiStateValidator.MaximizedState
                     : UiStateValidator.NormalState,
-                SelectedTabIndex = Math.Max(0, tabControl1.SelectedIndex)
+                SelectedTabIndex = (int)_pulseCurrentView
             };
 
             if (!_uiStateStore.Save(state))
@@ -560,6 +502,8 @@ namespace TwitchDropsBot.WinForms
 
             ApplyShowDebugLogsToTabs();
             UpdateAccountControlsState();
+            RefreshPulseSettingsFromStore();
+            RefreshPulseUi(force: true);
         }
 
         private void ApplyShowDebugLogsToTabs()
@@ -571,6 +515,8 @@ namespace TwitchDropsBot.WinForms
                     tab.SetShowDebugLogs(_showDebugLogs);
                 }
             }
+            if (_pulseInitialized)
+                _pulseJournal.SetShowDebug(_showDebugLogs);
         }
 
         private void RefreshFavouriteGamesList(IEnumerable<string>? games)
@@ -635,16 +581,17 @@ namespace TwitchDropsBot.WinForms
 
                 if (keyData == Keys.F5)
                 {
-                    RefreshActiveTabInventory();
+                    _ = RefreshPulseInventoriesAsync("hotkey", true);
                     return true;
                 }
 
                 if (keyData == (Keys.Control | Keys.F))
                 {
-                    var activeTab = GetActiveUserTab();
-                    if (activeTab != null)
+                    if (_pulseInitialized)
                     {
-                        activeTab.FocusSearch();
+                        if (_pulseCurrentView != PulseView.Inventory)
+                            ShowPulseView(PulseView.Inventory);
+                        _pulseInventory.FocusSearch();
                         return true;
                     }
                     return base.ProcessCmdKey(ref msg, keyData);
@@ -662,10 +609,8 @@ namespace TwitchDropsBot.WinForms
 
                     if (index >= 0)
                     {
-                        if (index < tabControl1.TabPages.Count)
-                        {
-                            tabControl1.SelectedIndex = index;
-                        }
+                        if (_pulseInitialized && index <= 5)
+                            ShowPulseView((PulseView)index);
                         return true;
                     }
                 }
@@ -736,20 +681,12 @@ namespace TwitchDropsBot.WinForms
 
         private void RefreshActiveTabInventory()
         {
-            var tab = GetActiveUserTab();
-            if (tab == null)
-                return;
-            _ = RefreshTabInventorySafeAsync(tab, "active");
+            _ = RefreshPulseInventoriesAsync("active", true);
         }
 
         private void RefreshAllInventories()
         {
-            foreach (var tab in _twitchUserTabs.Values.ToList())
-            {
-                if (tab == null || tab.IsDisposed || tab.Disposing)
-                    continue;
-                _ = RefreshTabInventorySafeAsync(tab, "all");
-            }
+            _ = RefreshPulseInventoriesAsync("all", false);
         }
 
         private async Task RefreshTabInventorySafeAsync(TwitchUserTab tab, string source)
@@ -926,16 +863,16 @@ namespace TwitchDropsBot.WinForms
 
             var refreshCurrent = new ToolStripMenuItem(L("main.tray.refreshCurrent"))
             {
-                Enabled = GetActiveUserTab() != null
+                Enabled = _twitchUsers.Count > 0
             };
-            refreshCurrent.Click += (_, _) => RefreshActiveTabInventory();
+            refreshCurrent.Click += (_, _) => _ = RefreshPulseInventoriesAsync("tray", true);
             contextMenuStrip1.Items.Add(refreshCurrent);
 
             var refreshAll = new ToolStripMenuItem(L("main.tray.refreshAll"))
             {
-                Enabled = _twitchUserTabs.Values.Any(tab => tab != null && !tab.IsDisposed && !tab.Disposing)
+                Enabled = _twitchUsers.Count > 0
             };
-            refreshAll.Click += (_, _) => RefreshAllInventories();
+            refreshAll.Click += (_, _) => _ = RefreshPulseInventoriesAsync("tray-all", true);
             contextMenuStrip1.Items.Add(refreshAll);
 
             contextMenuStrip1.Items.Add(new ToolStripSeparator());
@@ -1188,6 +1125,7 @@ namespace TwitchDropsBot.WinForms
 
         private void StopRuntimeUi()
         {
+            CleanupPulseUi();
             UnsubscribeNotificationEvents();
 
             try
@@ -1294,6 +1232,7 @@ namespace TwitchDropsBot.WinForms
             }
 
             StartStartupUpdateCheck();
+            _ = InitialPulseRefreshAsync();
         }
 
         private void StartStartupUpdateCheck()
@@ -1868,9 +1807,8 @@ namespace TwitchDropsBot.WinForms
         private TwitchUser CreateUserSession(TwitchUserSettings userSettings)
         {
             var twitchUser = _userFactory.CreateTwitchUser(userSettings, true);
-            var tabPage = CreateTabPage(twitchUser);
             _twitchUsers.Add(twitchUser);
-            AddUserTabPage(tabPage);
+            AttachPulseUser(twitchUser);
             _ = StartUserBotAsync(twitchUser);
             return twitchUser;
         }
@@ -1915,11 +1853,9 @@ namespace TwitchDropsBot.WinForms
 
         private void RemoveUserTabAndFromList(TwitchUser user)
         {
-            var match = _twitchUserTabs.FirstOrDefault(pair => ReferenceEquals(pair.Value.User, user));
-            if (match.Value != null)
-                RemoveTabPage(match.Key);
-
+            DetachPulseUser(user);
             _twitchUsers.Remove(user);
+            RefreshPulseUi(force: true);
         }
 
         private async Task StopUserAsync(TwitchUser user)
@@ -1959,57 +1895,11 @@ namespace TwitchDropsBot.WinForms
         {
             if (IsDisposed || Disposing)
                 return;
-            if (_twitchUserTabs.Count > 0)
-                return;
-
-            if (_placeholderTabPage != null && !_placeholderTabPage.IsDisposed)
-            {
-                if (!tabControl1.TabPages.Contains(_placeholderTabPage))
-                    tabControl1.TabPages.Add(_placeholderTabPage);
-                return;
-            }
-
-            var page = new TabPage(L("main.placeholder.tab"));
-            var label = new Label
-            {
-                Dock = DockStyle.Fill,
-                TextAlign = ContentAlignment.MiddleCenter,
-                Text = L("main.placeholder.text")
-            };
-            page.Controls.Add(label);
-            _placeholderTabPage = page;
-            _placeholderLabel = label;
-            tabControl1.TabPages.Add(page);
-            ThemeManager.ApplyControlTree(page);
+            RefreshPulseUi(force: true);
         }
 
         private void RemovePlaceholderTab()
         {
-            if (_placeholderTabPage == null)
-                return;
-
-            var page = _placeholderTabPage;
-            _placeholderTabPage = null;
-            _placeholderLabel = null;
-            try
-            {
-                if (tabControl1.TabPages.Contains(page))
-                    tabControl1.TabPages.Remove(page);
-            }
-            catch (Exception ex)
-            {
-                _logger?.LogDebug(ex, "Unable to remove placeholder tab");
-            }
-
-            try
-            {
-                if (!page.IsDisposed)
-                    page.Dispose();
-            }
-            catch (Exception ex)
-            {
-                _logger?.LogDebug(ex, "Unable to dispose placeholder tab");
-            }
         }
 
         private void UpdateAccountControlsState()

@@ -283,6 +283,22 @@ public class TwitchGqlRepository : BotRepository<TwitchUser>
         return response?.Data?.Game;
     }
 
+    public async Task<string?> FetchCurrentUserProfileImageUrlAsync()
+    {
+        var query = new GraphQLRequest
+        {
+            OperationName = "CurrentUserProfile",
+            Query = @"query CurrentUserProfile {
+                currentUser {
+                    profileImageURL(width: 150)
+                }
+            }"
+        };
+
+        var response = await DoGQLRequestAsync(query);
+        return response?.Data?.CurrentUser?.ProfileImageURL;
+    }
+
     public async Task<PlaybackAccessToken?> FetchPlaybackAccessTokenAsync(string login)
     {
         var query = CreateQuery("PlaybackAccessToken");

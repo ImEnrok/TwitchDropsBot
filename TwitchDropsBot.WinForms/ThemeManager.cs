@@ -675,21 +675,21 @@ namespace TwitchDropsBot.WinForms
             return new ThemePalette
             {
                 IsDark = false,
-                Background = Color.FromArgb(0xF5, 0xF5, 0xF7),
+                Background = Color.FromArgb(0xF2, 0xF5, 0xFB),
                 Panel = Color.FromArgb(0xFF, 0xFF, 0xFF),
-                Input = Color.FromArgb(0xFF, 0xFF, 0xFF),
-                Text = Color.FromArgb(0x1F, 0x1F, 0x23),
-                Muted = Color.FromArgb(0x6B, 0x6B, 0x76),
-                Accent = Color.FromArgb(0x91, 0x46, 0xFF),
-                Border = Color.FromArgb(0xD0, 0xD0, 0xD8),
-                Selection = Color.FromArgb(0xE7, 0xDD, 0xFB),
+                Input = Color.FromArgb(0xF7, 0xF9, 0xFE),
+                Text = Color.FromArgb(0x12, 0x17, 0x26),
+                Muted = Color.FromArgb(0x5A, 0x64, 0x79),
+                Accent = Color.FromArgb(0x7B, 0x3F, 0xE4),
+                Border = Color.FromArgb(0xDC, 0xE2, 0xEF),
+                Selection = Color.FromArgb(0xEA, 0xE2, 0xFC),
                 Button = Color.FromArgb(0xFF, 0xFF, 0xFF),
-                ButtonHover = Color.FromArgb(0xEF, 0xEF, 0xF4),
-                ButtonPressed = Color.FromArgb(0xDD, 0xD3, 0xF7),
+                ButtonHover = Color.FromArgb(0xF7, 0xF9, 0xFE),
+                ButtonPressed = Color.FromArgb(0xE4, 0xD9, 0xFA),
                 AccentText = Color.White,
-                Success = Color.FromArgb(0x15, 0x80, 0x3D),
-                Error = LightPaletteError,
-                Warning = Color.FromArgb(0xB4, 0x53, 0x09)
+                Success = Color.FromArgb(0x12, 0x86, 0x5C),
+                Error = Color.FromArgb(0xCF, 0x35, 0x49),
+                Warning = Color.FromArgb(0xA9, 0x60, 0x0A)
             };
         }
 
@@ -698,21 +698,21 @@ namespace TwitchDropsBot.WinForms
             return new ThemePalette
             {
                 IsDark = true,
-                Background = Color.FromArgb(0x18, 0x18, 0x1B),
-                Panel = Color.FromArgb(0x1F, 0x1F, 0x23),
-                Input = Color.FromArgb(0x26, 0x26, 0x2C),
-                Text = Color.FromArgb(0xEF, 0xEF, 0xF1),
-                Muted = Color.FromArgb(0xAD, 0xAD, 0xB8),
+                Background = Color.FromArgb(0x0A, 0x0E, 0x17),
+                Panel = Color.FromArgb(0x0F, 0x14, 0x22),
+                Input = Color.FromArgb(0x0C, 0x11, 0x1C),
+                Text = Color.FromArgb(0xEE, 0xF1, 0xF9),
+                Muted = Color.FromArgb(0xA0, 0xA9, 0xC0),
                 Accent = Color.FromArgb(0x91, 0x46, 0xFF),
-                Border = Color.FromArgb(0x30, 0x30, 0x38),
-                Selection = Color.FromArgb(0x3B, 0x2A, 0x66),
-                Button = Color.FromArgb(0x26, 0x26, 0x2C),
-                ButtonHover = Color.FromArgb(0x30, 0x30, 0x3A),
-                ButtonPressed = Color.FromArgb(0x3B, 0x2A, 0x66),
+                Border = Color.FromArgb(0x26, 0x2E, 0x45),
+                Selection = Color.FromArgb(0x36, 0x24, 0x5A),
+                Button = Color.FromArgb(0x15, 0x1B, 0x2B),
+                ButtonHover = Color.FromArgb(0x1B, 0x22, 0x36),
+                ButtonPressed = Color.FromArgb(0x26, 0x2E, 0x45),
                 AccentText = Color.White,
-                Success = Color.FromArgb(0x4A, 0xDE, 0x80),
-                Error = DarkPaletteError,
-                Warning = Color.FromArgb(0xFB, 0xBF, 0x24)
+                Success = Color.FromArgb(0x3D, 0xDC, 0x97),
+                Error = Color.FromArgb(0xFF, 0x6B, 0x7A),
+                Warning = Color.FromArgb(0xF6, 0xB2, 0x4A)
             };
         }
 

@@ -20,7 +20,7 @@ public class BotSettings
     public bool MinimizeInTray { get; set; } = false;
     public bool CondensedNotifications { get; set; } = false;
     public string Theme { get; set; } = "System";
-    public string Language { get; set; } = "en";
+    public string Language { get; set; } = "system";
     public bool ScheduleEnabled { get; set; } = false;
     public string ScheduleStart { get; set; } = "00:00";
     public string ScheduleEnd { get; set; } = "23:59";

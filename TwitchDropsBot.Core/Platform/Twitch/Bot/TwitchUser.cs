@@ -147,6 +147,20 @@ public class TwitchUser : BotUser
             }
         }
     }
+
+    private string? _profileImageUrl;
+    public string? ProfileImageUrl
+    {
+        get => _profileImageUrl;
+        set
+        {
+            if (_profileImageUrl != value)
+            {
+                _profileImageUrl = value;
+                OnPropertyChanged();
+            }
+        }
+    }
     
     public ConcurrentDictionary<string, CampaignNote> CampaignNotes { get; } = new(StringComparer.Ordinal);
 

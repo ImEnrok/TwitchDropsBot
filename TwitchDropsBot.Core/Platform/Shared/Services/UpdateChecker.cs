@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
@@ -529,6 +530,19 @@ public static class UpdateUrlSafety
                path.StartsWith(prefix + "/", StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>
+    /// Validates the target of an HTTP redirect during an update download. GitHub release
+    /// downloads redirect from github.com to objects.githubusercontent.com, so any path
+    /// on those trusted hosts is allowed, but never another scheme, port or host.
+    /// </summary>
+    public static bool IsAllowedRedirectUrl(string? url)
+    {
+        if (!TryParseHttps(url, out var uri))
+            return false;
+
+        return AllowedHostSet.Contains(uri.Host);
+    }
+
     private static bool TryParseHttps(string? url, out Uri uri)
     {
         uri = null!;
@@ -545,6 +559,76 @@ public static class UpdateUrlSafety
         uri = parsed;
         return true;
     }
+}
+
+/// <summary>
+/// Sends update HTTP requests with manual redirect handling so every redirect target
+/// is validated by <see cref="UpdateUrlSafety.IsAllowedRedirectUrl"/>.
+/// </summary>
+public static class UpdateHttp
+{
+    public static async Task<HttpResponseMessage> SendAsync(
+        HttpClient client,
+        Func<HttpRequestMessage> requestFactory,
+        string url,
+        string repository = GitHubUpdateChecker.DefaultRepository,
+        CancellationToken ct = default,
+        int maxRedirects = 5)
+    {
+        ArgumentNullException.ThrowIfNull(client);
+        ArgumentNullException.ThrowIfNull(requestFactory);
+        if (maxRedirects < 0)
+            throw new ArgumentOutOfRangeException(nameof(maxRedirects));
+
+        var currentUrl = url;
+        if (!UpdateUrlSafety.IsAllowedDownloadUrl(currentUrl, repository))
+            throw new InvalidOperationException("The update download URL is not allowed.");
+
+        for (var redirects = 0; ; redirects++)
+        {
+            using var request = requestFactory();
+            request.RequestUri = new Uri(currentUrl, UriKind.Absolute);
+
+            var response = await client
+                .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct)
+                .ConfigureAwait(false);
+
+            if (!IsRedirect(response.StatusCode))
+                return response;
+
+            if (redirects >= maxRedirects)
+            {
+                response.Dispose();
+                throw new InvalidOperationException("The update download redirected too many times.");
+            }
+
+            var location = response.Headers.Location;
+            if (location is null)
+            {
+                response.Dispose();
+                throw new InvalidOperationException("The update download redirect had no target.");
+            }
+
+            var nextUri = location.IsAbsoluteUri
+                ? location
+                : new Uri(new Uri(currentUrl, UriKind.Absolute), location);
+            if (!UpdateUrlSafety.IsAllowedRedirectUrl(nextUri.AbsoluteUri))
+            {
+                response.Dispose();
+                throw new InvalidOperationException("The update download redirected to an untrusted host.");
+            }
+
+            response.Dispose();
+            currentUrl = nextUri.AbsoluteUri;
+        }
+    }
+
+    private static bool IsRedirect(HttpStatusCode status)
+        => status is HttpStatusCode.MovedPermanently
+            or HttpStatusCode.Found
+            or HttpStatusCode.SeeOther
+            or HttpStatusCode.TemporaryRedirect
+            or HttpStatusCode.PermanentRedirect;
 }
 
 /// <summary>
@@ -569,7 +653,8 @@ public static class UpdateInstallerScript
         string stagingDirectory,
         string installDirectory,
         int currentProcessId,
-        string executableName = DefaultExecutableName)
+        string executableName = DefaultExecutableName,
+        string? cleanupDirectory = null)
     {
         if (string.IsNullOrWhiteSpace(executableName))
             throw new ArgumentException("Executable name is required.", nameof(executableName));
@@ -619,6 +704,18 @@ public static class UpdateInstallerScript
         descriptor.AppendLine("try {");
         descriptor.AppendLine("    Start-Process -FilePath $exePath -WorkingDirectory $install");
         descriptor.AppendLine("    Write-UpdateLog 'Update applied; application restarted.'");
+        if (!string.IsNullOrWhiteSpace(cleanupDirectory))
+        {
+            var cleanupPath = NormalizeDirectoryArgument(cleanupDirectory);
+            var quotedPath = Quote(cleanupPath);
+            var cleanupScript = "Start-Sleep -Seconds 3; Remove-Item -LiteralPath " + quotedPath + " -Recurse -Force -ErrorAction SilentlyContinue";
+            var escapedCleanupScript = cleanupScript
+                .Replace("`", "``")
+                .Replace("\"", "`\"")
+                .Replace("$", "`$");
+            descriptor.AppendLine($"    $cleanupScript = \"{escapedCleanupScript}\"");
+            descriptor.AppendLine("    Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-WindowStyle','Hidden','-Command', $cleanupScript) -WindowStyle Hidden");
+        }
         descriptor.AppendLine("} catch {");
         descriptor.AppendLine("    Write-UpdateLog (\"Unable to restart application: {0}\" -f $_.Exception.Message)");
         descriptor.AppendLine("    exit 1");

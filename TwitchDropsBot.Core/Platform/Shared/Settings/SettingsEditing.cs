@@ -206,7 +206,10 @@ public static class SettingsDraftMapper
 
     public static string NormalizeLanguage(string? value)
     {
-        return string.Equals(value?.Trim(), "ru", StringComparison.OrdinalIgnoreCase) ? "ru" : "en";
+        var raw = (value ?? string.Empty).Trim().ToLowerInvariant();
+        if (raw is "system" or "auto" or "os")
+            return "system";
+        return raw == "ru" ? "ru" : "en";
     }
 
     public static List<string> ParseChannelList(string? text)

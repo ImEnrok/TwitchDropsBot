@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using TwitchDropsBot.Core.Platform.Shared.Bots;
 using TwitchDropsBot.Core.Platform.Shared.Exceptions;
 using TwitchDropsBot.Core.Platform.Shared.Settings;
@@ -61,7 +61,7 @@ public class SettingsManagerTests : IDisposable
         var settings = new BotSettings();
 
         Assert.Equal("System", settings.Theme);
-        Assert.Equal("en", settings.Language);
+        Assert.Equal("system", settings.Language);
         Assert.False(settings.ScheduleEnabled);
         Assert.Equal("00:00", settings.ScheduleStart);
         Assert.Equal("23:59", settings.ScheduleEnd);
@@ -224,7 +224,7 @@ public class SettingsManagerTests : IDisposable
 
         Assert.Equal(2, settings.LogLevel);
         Assert.Equal("System", settings.Theme);
-        Assert.Equal("en", settings.Language);
+        Assert.Equal("system", settings.Language);
         Assert.False(settings.ScheduleEnabled);
         Assert.Equal("00:00", settings.ScheduleStart);
         Assert.Equal("23:59", settings.ScheduleEnd);
@@ -297,7 +297,7 @@ public class SettingsManagerTests : IDisposable
         var settings = manager.Read();
 
         Assert.Equal("System", settings.Theme);
-        Assert.Equal("en", settings.Language);
+        Assert.Equal("system", settings.Language);
     }
 
     [Fact]
@@ -325,7 +325,7 @@ public class SettingsManagerTests : IDisposable
         var settings = manager.Read();
 
         Assert.Equal("System", settings.Theme);
-        Assert.Equal("en", settings.Language);
+        Assert.Equal("system", settings.Language);
     }
 
     [Fact]

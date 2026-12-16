@@ -206,6 +206,9 @@ public class SettingsEditingTests
     [InlineData("EN", "en")]
     [InlineData("de", "en")]
     [InlineData(null, "en")]
+    [InlineData("system", "system")]
+    [InlineData("System", "system")]
+    [InlineData("auto", "system")]
     public void NormalizeLanguage(string? input, string expected)
     {
         Assert.Equal(expected, SettingsDraftMapper.NormalizeLanguage(input));
@@ -555,7 +558,7 @@ public class SettingsEditingTests
         Assert.True(settings.ScheduleEnabled);
         Assert.Equal("09:15", settings.ScheduleStart);
         Assert.Equal("18:45", settings.ScheduleEnd);
-        Assert.Equal("en", new BotSettings().Language);
+        Assert.Equal("system", new BotSettings().Language);
         Assert.False(new BotSettings().HotkeysEnabled);
         Assert.False(new BotSettings().ShowDebugLogs);
     }

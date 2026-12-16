@@ -698,7 +698,34 @@ namespace TwitchDropsBot.WinForms
 
         public static void SetLanguage(string? language)
         {
-            CurrentLanguage = SettingsDraftMapper.NormalizeLanguage(language);
+            CurrentLanguage = ResolveLanguage(language);
+        }
+
+        /// <summary>
+        /// Resolves an explicit UI language ("ru" or "en") or a system mode ("system",
+        /// "auto" or empty). System mode uses Russian only when Windows UI language is Russian,
+        /// and English for every other system language.
+        /// </summary>
+        public static string ResolveLanguage(string? language)
+        {
+            var raw = (language ?? string.Empty).Trim().ToLowerInvariant();
+            if (raw is "system" or "auto" or "os" or "")
+            {
+                try
+                {
+                    var uiCulture = CultureInfo.InstalledUICulture;
+                    if (uiCulture != null && string.Equals(uiCulture.TwoLetterISOLanguageName, "ru", StringComparison.OrdinalIgnoreCase))
+                        return Russian;
+                    var current = CultureInfo.CurrentUICulture;
+                    if (current != null && string.Equals(current.TwoLetterISOLanguageName, "ru", StringComparison.OrdinalIgnoreCase))
+                        return Russian;
+                }
+                catch
+                {
+                }
+                return English;
+            }
+            return SettingsDraftMapper.NormalizeLanguage(language);
         }
 
         public static string T(string key, params object[] args)

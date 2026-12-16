@@ -161,4 +161,37 @@ public class TwitchUserLifecycleTests
         await startTask.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.True(fakeBot.ObservedTokens[1].IsCancellationRequested);
     }
+
+    [Fact]
+    public void ProfileImageUrl_Set_NotifiesOnlyWhenChanged()
+    {
+        var options = new TestOptionsMonitor(new BotSettings());
+        var logger = NullLogger.Instance;
+        var userSettings = new TwitchUserSettings
+        {
+            Id = "1",
+            Login = "alice",
+            ClientSecret = "secret",
+            UniqueId = "unique",
+            Enabled = true
+        };
+        var botFactory = new BotFactory(null!, options);
+        var user = new TwitchUser(
+            userSettings,
+            options,
+            logger,
+            new StubRepositoryFactory(),
+            new StubWatchManagerFactory(),
+            botFactory);
+
+        var changed = new List<string?>();
+        user.PropertyChanged += (_, e) => changed.Add(e.PropertyName);
+
+        user.ProfileImageUrl = "https://static-cdn.jtvnw.net/user-default-pictures/avatar.png";
+        user.ProfileImageUrl = "https://static-cdn.jtvnw.net/user-default-pictures/avatar.png";
+        user.ProfileImageUrl = "https://static-cdn.jtvnw.net/user-default-pictures/avatar2.png";
+
+        Assert.Equal(new[] { nameof(TwitchUser.ProfileImageUrl), nameof(TwitchUser.ProfileImageUrl) }, changed);
+        Assert.EndsWith("avatar2.png", user.ProfileImageUrl);
+    }
 }

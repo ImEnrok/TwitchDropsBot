@@ -29,7 +29,7 @@ namespace TwitchDropsBot.WinForms
 
         private static readonly HttpClient SharedHttpClient = new(new HttpClientHandler
         {
-            AllowAutoRedirect = true
+            AllowAutoRedirect = false
         })
         {
             Timeout = Timeout.InfiniteTimeSpan
@@ -130,7 +130,8 @@ namespace TwitchDropsBot.WinForms
                     applyScriptPath,
                     stagingRoot,
                     installDirectory,
-                    Environment.ProcessId);
+                    Environment.ProcessId,
+                    updateDirectory);
 
                 _logger?.LogInformation("Prepared update {Tag} in {Directory} (verified: {Verified}).", info.Tag, updateDirectory, expectedHash != null);
 
@@ -204,11 +205,11 @@ namespace TwitchDropsBot.WinForms
 
         private async Task DownloadFileAsync(string url, string destinationPath, CancellationToken ct)
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get, url);
-            request.Headers.UserAgent.ParseAdd("TwitchDropsBot-Updater/1.0");
-            using var response = await _httpClient
-                .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct)
-                .ConfigureAwait(false);
+            using var response = await UpdateHttp.SendAsync(
+                _httpClient,
+                () => CreateDownloadRequest(),
+                url,
+                ct: ct).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
                 throw new HttpRequestException($"Update download failed with status {(int)response.StatusCode}.", null, response.StatusCode);
 
@@ -219,15 +220,22 @@ namespace TwitchDropsBot.WinForms
 
         private async Task<string> DownloadStringAsync(string url, CancellationToken ct)
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get, url);
-            request.Headers.UserAgent.ParseAdd("TwitchDropsBot-Updater/1.0");
-            using var response = await _httpClient
-                .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct)
-                .ConfigureAwait(false);
+            using var response = await UpdateHttp.SendAsync(
+                _httpClient,
+                () => CreateDownloadRequest(),
+                url,
+                ct: ct).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
                 throw new HttpRequestException($"Checksum download failed with status {(int)response.StatusCode}.", null, response.StatusCode);
 
             return await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        }
+
+        private static HttpRequestMessage CreateDownloadRequest()
+        {
+            var request = new HttpRequestMessage(HttpMethod.Get, "https://github.com/");
+            request.Headers.UserAgent.ParseAdd("TwitchDropsBot-Updater/1.0");
+            return request;
         }
 
         private static void ExtractSafely(string zipPath, string stagingDirectory)
@@ -265,9 +273,10 @@ namespace TwitchDropsBot.WinForms
             string commandScriptPath,
             string stagingDirectory,
             string installDirectory,
-            int currentProcessId)
+            int currentProcessId,
+            string? cleanupDirectory = null)
         {
-            var ps1 = UpdateInstallerScript.BuildPowerShellInstaller(stagingDirectory, installDirectory, currentProcessId, ExecutableName);
+            var ps1 = UpdateInstallerScript.BuildPowerShellInstaller(stagingDirectory, installDirectory, currentProcessId, ExecutableName, cleanupDirectory);
             File.WriteAllText(helperScriptPath, ps1, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
 
             var cmd = "@echo off\r\n" +
