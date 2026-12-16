@@ -1,5 +1,6 @@
 name: Release
 
+# Test, build all packages and publish one GitHub release with checksums.
 "on":
   push:
     tags:
