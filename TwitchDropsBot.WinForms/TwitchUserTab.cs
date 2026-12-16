@@ -81,6 +81,7 @@ namespace TwitchDropsBot.WinForms
         private int _campaignNotesRefreshScheduled;
         private bool _inventoryStatusIsError;
         private string? _inventoryStatusKey;
+        private volatile bool _showDebugLogs;
         private object[]? _inventoryStatusArgs;
         private bool _hasRenderedInventory;
         private Inventory? _lastRenderedInventory;
@@ -1191,10 +1192,20 @@ namespace TwitchDropsBot.WinForms
             }
         }
 
+        public void SetShowDebugLogs(bool enabled)
+        {
+            _showDebugLogs = enabled;
+        }
+
         private void UiSink_OnLogReceived(string message, LogEventLevel level)
         {
             try
             {
+                if (level < LogEventLevel.Information && !_showDebugLogs)
+                {
+                    return;
+                }
+
                 var prefix = level.ToString().ToUpperInvariant();
                 EnqueueLogLine($"{prefix}: {message}");
             }

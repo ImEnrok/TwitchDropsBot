@@ -155,6 +155,7 @@ public static class ProfileBackupService
         current.AvoidGames = CopyStrings(document.AvoidGames);
         current.LaunchOnStartup = document.LaunchOnStartup;
         current.LogLevel = document.LogLevel;
+        current.ShowDebugLogs = document.ShowDebugLogs;
         current.WaitingSeconds = document.WaitingSeconds;
         current.AttemptToWatch = document.AttemptToWatch;
         current.WatchBrowserHeadless = document.WatchBrowserHeadless;
@@ -404,6 +405,7 @@ public static class ProfileBackupService
         public List<string> AvoidGames { get; set; } = new();
         public bool LaunchOnStartup { get; set; }
         public int LogLevel { get; set; }
+        public bool ShowDebugLogs { get; set; }
         public double WaitingSeconds { get; set; } = TimeSpan.FromMinutes(5).TotalSeconds;
         public int AttemptToWatch { get; set; } = 5;
         public bool WatchBrowserHeadless { get; set; } = true;
@@ -437,6 +439,7 @@ public static class ProfileBackupService
                 AvoidGames = CopyStrings(settings.AvoidGames),
                 LaunchOnStartup = settings.LaunchOnStartup,
                 LogLevel = settings.LogLevel,
+                ShowDebugLogs = settings.ShowDebugLogs,
                 WaitingSeconds = settings.WaitingSeconds,
                 AttemptToWatch = settings.AttemptToWatch,
                 WatchBrowserHeadless = settings.WatchBrowserHeadless,

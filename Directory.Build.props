@@ -1,4 +1,10 @@
 <Project>
+  <PropertyGroup>
+    <Version>1.3.0</Version>
+    <AssemblyVersion>1.3.0.0</AssemblyVersion>
+    <FileVersion>1.3.0.0</FileVersion>
+    <MinVerSkip>true</MinVerSkip>
+  </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="MinVer" Version="5.0.0" PrivateAssets="All" />
   </ItemGroup>

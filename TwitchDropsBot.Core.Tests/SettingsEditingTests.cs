@@ -454,6 +454,7 @@ public class SettingsEditingTests
             WaitingSeconds = 45,
             AttemptToWatch = 3,
             LogLevel = 2,
+            ShowDebugLogs = true,
             CondensedNotifications = true,
             MinimizeInTray = true,
             CloseToTray = true,
@@ -493,6 +494,7 @@ public class SettingsEditingTests
         Assert.Equal(45, draft.WaitingSeconds);
         Assert.Equal(3, draft.AttemptToWatch);
         Assert.Equal(2, draft.LogLevel);
+        Assert.True(draft.ShowDebugLogs);
         Assert.True(draft.CondensedNotifications);
         Assert.True(draft.MinimizeInTray);
         Assert.True(draft.CloseToTray);
@@ -521,6 +523,7 @@ public class SettingsEditingTests
         draft.WaitingSeconds = 120;
         draft.AttemptToWatch = 9;
         draft.LogLevel = 1;
+        draft.ShowDebugLogs = true;
         draft.CondensedNotifications = true;
         draft.MinimizeInTray = false;
         draft.CloseToTray = true;
@@ -539,6 +542,7 @@ public class SettingsEditingTests
         Assert.Equal(120, settings.WaitingSeconds);
         Assert.Equal(9, settings.AttemptToWatch);
         Assert.Equal(1, settings.LogLevel);
+        Assert.True(settings.ShowDebugLogs);
         Assert.True(settings.CondensedNotifications);
         Assert.False(settings.MinimizeInTray);
         Assert.True(settings.CloseToTray);
@@ -553,5 +557,6 @@ public class SettingsEditingTests
         Assert.Equal("18:45", settings.ScheduleEnd);
         Assert.Equal("en", new BotSettings().Language);
         Assert.False(new BotSettings().HotkeysEnabled);
+        Assert.False(new BotSettings().ShowDebugLogs);
     }
 }

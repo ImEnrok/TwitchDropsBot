@@ -47,6 +47,7 @@ namespace TwitchDropsBot.WinForms
         private bool _startupAborted;
         private bool _accountActionInProgress;
         private bool _hotkeysEnabled;
+        private bool _showDebugLogs;
         private int _startupUpdateCheckStarted;
         private int _restoredSelectedTabIndex = -1;
         private System.Windows.Forms.Timer? _statusTimer;
@@ -549,6 +550,7 @@ namespace TwitchDropsBot.WinForms
                 checkBoxMinimizeInTray.Checked = settings.MinimizeInTray;
                 checkBoxConnectedAccounts.Checked = settings.TwitchSettings?.OnlyConnectedAccounts ?? false;
                 _hotkeysEnabled = settings.HotkeysEnabled;
+                _showDebugLogs = settings.ShowDebugLogs;
                 FillFavouriteGamesList(settings.FavouriteGames);
             }
             finally
@@ -556,7 +558,19 @@ namespace TwitchDropsBot.WinForms
                 _initializing = wasInitializing;
             }
 
+            ApplyShowDebugLogsToTabs();
             UpdateAccountControlsState();
+        }
+
+        private void ApplyShowDebugLogsToTabs()
+        {
+            foreach (var tab in _twitchUserTabs.Values.ToList())
+            {
+                if (tab != null && !tab.IsDisposed && !tab.Disposing)
+                {
+                    tab.SetShowDebugLogs(_showDebugLogs);
+                }
+            }
         }
 
         private void RefreshFavouriteGamesList(IEnumerable<string>? games)
@@ -1113,6 +1127,7 @@ namespace TwitchDropsBot.WinForms
         private TabPage CreateTabPage(TwitchUser twitchUser)
         {
             var userTab = new TwitchUserTab(twitchUser);
+            userTab.SetShowDebugLogs(_showDebugLogs);
             var tabPage = userTab.TabPage;
             _twitchUserTabs[tabPage] = userTab;
             tabPage.Disposed += TabPage_Disposed;

@@ -33,6 +33,7 @@ public sealed class SettingsDraft
     public double WaitingSeconds { get; set; } = 300;
     public int AttemptToWatch { get; set; } = 5;
     public int LogLevel { get; set; } = 0;
+    public bool ShowDebugLogs { get; set; }
     public bool CondensedNotifications { get; set; }
     public bool MinimizeInTray { get; set; }
     public bool CloseToTray { get; set; }
@@ -62,6 +63,7 @@ public sealed class SettingsDraft
             WaitingSeconds = settings.WaitingSeconds,
             AttemptToWatch = settings.AttemptToWatch,
             LogLevel = settings.LogLevel,
+            ShowDebugLogs = settings.ShowDebugLogs,
             CondensedNotifications = settings.CondensedNotifications,
             MinimizeInTray = settings.MinimizeInTray,
             CloseToTray = settings.CloseToTray,
@@ -236,6 +238,7 @@ public static class SettingsDraftMapper
         settings.WaitingSeconds = draft.WaitingSeconds;
         settings.AttemptToWatch = draft.AttemptToWatch;
         settings.LogLevel = draft.LogLevel;
+        settings.ShowDebugLogs = draft.ShowDebugLogs;
         settings.CondensedNotifications = draft.CondensedNotifications;
         settings.MinimizeInTray = draft.MinimizeInTray;
         settings.CloseToTray = draft.CloseToTray;

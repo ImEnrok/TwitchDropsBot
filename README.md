@@ -1,6 +1,17 @@
 # TwitchDropsBot
 
 > [!IMPORTANT]
+> **Version 1.3.0** - a major feature update for the desktop app and Console.
+>
+> **Highlights:**
+> - **Rebuilt inventory**: `In progress` / `Earned` / `Game events` tree with progress, search, status filters, `Ready to claim` / `Claimed`, fast first render and preserved expansion/scroll.
+> - **Control center**: tray menu with account statuses, pause/resume and refresh; pause and daily schedule; dark Twitch theme; English/Russian UI; opt-in hotkeys with a Settings section.
+> - **Notifications**: Discord, Telegram and generic webhook, event toggles, persistent dedupe and anti-spam, condensed mode.
+> - **Accounts and rewards**: add/disable/enable/remove/re-login (remove moved to Settings > Accounts), preferred and manual channels, reward history with codes and CSV export, profile backup/restore and full backup.
+> - **Reliability**: atomic `config.json` with `.bak`, working Reload/Stop, token-expiry handling, claim confirmation through Inventory, typed GQL retries/backoff, watch-stall canary, HLS segment fixes, accurate channel campaign checks and game aliases.
+> - **Updates and deployment**: in-app update check with SHA-256 verified installer, unified release workflow with checksums, headless Console flags, Docker image and GHCR workflow.
+> - **Logs**: debug (`DBG`) messages are hidden in the account log tab by default; enable **Show debug messages in the account log tab** in Settings > General when needed (log files still keep full details).
+>
 > **Custom build of TwitchDropsBot** (MIT License).
 >
 > **Added in this build:**

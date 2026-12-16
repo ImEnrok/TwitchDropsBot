@@ -23,6 +23,7 @@ public class ProfileBackupServiceTests
             AvoidGames = new List<string> { "Avoid A" },
             LaunchOnStartup = true,
             LogLevel = 2,
+            ShowDebugLogs = true,
             WebhookURL = SecretWebhook,
             WaitingSeconds = 123,
             AttemptToWatch = 7,
@@ -218,6 +219,7 @@ public class ProfileBackupServiceTests
         Assert.Equal(new[] { "Avoid A" }, merged.AvoidGames);
         Assert.True(merged.LaunchOnStartup);
         Assert.Equal(2, merged.LogLevel);
+        Assert.True(merged.ShowDebugLogs);
         Assert.Equal(123, merged.WaitingSeconds);
         Assert.Equal(7, merged.AttemptToWatch);
         Assert.False(merged.WatchBrowserHeadless);
@@ -540,6 +542,7 @@ public class ProfileBackupServiceTests
         Assert.Equal(source.AvoidGames, restored.AvoidGames);
         Assert.Equal(source.LaunchOnStartup, restored.LaunchOnStartup);
         Assert.Equal(source.LogLevel, restored.LogLevel);
+        Assert.Equal(source.ShowDebugLogs, restored.ShowDebugLogs);
         Assert.Equal(source.WaitingSeconds, restored.WaitingSeconds);
         Assert.Equal(source.AttemptToWatch, restored.AttemptToWatch);
         Assert.Equal(source.WatchBrowserHeadless, restored.WatchBrowserHeadless);

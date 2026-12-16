@@ -31,6 +31,7 @@ namespace TwitchDropsBot.WinForms
         private NumericUpDown _waitingSecondsNumeric = null!;
         private NumericUpDown _attemptToWatchNumeric = null!;
         private NumericUpDown _logLevelNumeric = null!;
+        private CheckBox _showDebugLogsCheckBox = null!;
         private CheckBox _minimizeInTrayCheckBox = null!;
         private CheckBox _closeToTrayCheckBox = null!;
         private CheckBox _onlyFavouriteGamesCheckBox = null!;
@@ -341,6 +342,17 @@ namespace TwitchDropsBot.WinForms
                 SettingsDraftValidator.MinLogLevel,
                 SettingsDraftValidator.MaxLogLevel);
             AddRow(layout, L("settings.label.logLevel"), _logLevelNumeric, stretch: false);
+
+            _showDebugLogsCheckBox = new CheckBox { Text = L("settings.check.showDebugLogs") };
+            AddCheckBoxRow(layout, _showDebugLogsCheckBox);
+            var debugLogsHint = new Label
+            {
+                Text = L("settings.hint.showDebugLogs"),
+                AutoSize = true,
+                MaximumSize = new Size(700, 0),
+                ForeColor = SystemColors.GrayText
+            };
+            AddSpanRow(layout, debugLogsHint);
 
             _themeCombo = new ComboBox
             {
@@ -1290,6 +1302,7 @@ namespace TwitchDropsBot.WinForms
                 300);
             _attemptToWatchNumeric.Value = Math.Clamp(_draft.AttemptToWatch, 1, 20);
             _logLevelNumeric.Value = Math.Clamp(_draft.LogLevel, 0, 2);
+            _showDebugLogsCheckBox.Checked = _draft.ShowDebugLogs;
 
             _suppressPreferenceEvents = true;
             try
@@ -1464,6 +1477,7 @@ namespace TwitchDropsBot.WinForms
                 WaitingSeconds = (double)_waitingSecondsNumeric.Value,
                 AttemptToWatch = (int)_attemptToWatchNumeric.Value,
                 LogLevel = (int)_logLevelNumeric.Value,
+                ShowDebugLogs = _showDebugLogsCheckBox.Checked,
                 CondensedNotifications = _condensedNotificationsCheckBox.Checked,
                 MinimizeInTray = _minimizeInTrayCheckBox.Checked,
                 CloseToTray = _closeToTrayCheckBox.Checked,

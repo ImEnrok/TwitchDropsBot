@@ -12,6 +12,7 @@ public class BotSettings
     public List<string> AvoidGames { get; set; } = new List<string>();
     public bool LaunchOnStartup { get; set; } = false;
     public int LogLevel { get; set; } = 0;
+    public bool ShowDebugLogs { get; set; } = false;
     public string? WebhookURL { get; set; } = string.Empty;
     public double WaitingSeconds { get; set; } = TimeSpan.FromMinutes(5).TotalSeconds;
     public int AttemptToWatch { get; set; } = 5;
