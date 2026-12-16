@@ -625,12 +625,12 @@ public class TwitchBot : BaseBot<TwitchUser>
 
                 try
                 {
-                    // Only seed channels that actually offer a (non-reward) drop campaign
-                    // to this account; the directory's DROPS_ENABLED filter is not per-viewer.
-                    var availableDrops = await BotUser.TwitchRepository.FetchAvailableDropsAsync(broadcaster.Id);
+                    // Only seed channels that actually offer a watchable drop campaign
+                    // to this account. DropChannelCampaignsProgress is per-viewer and
+                    // includes campaigns that the channel highlight query omits.
+                    var offeredCampaigns = await BotUser.TwitchRepository.FetchDropCampaignsProgressAsync(broadcaster);
 
-                    if (availableDrops is null || availableDrops.Count == 0 ||
-                        availableDrops.All(campaign => campaign.Summary?.IsRewardCampaign == true))
+                    if (offeredCampaigns is null || offeredCampaigns.Count == 0)
                     {
                         Logger.LogDebug(
                             "No seedable drop campaign on {broadcaster} ({gameName}), skipping channel",
@@ -1419,17 +1419,25 @@ public class TwitchBot : BaseBot<TwitchUser>
             return null;
         }
 
-        if (campaign is DropCampaign)
+        if (!await ChannelOffersCampaignAsync(broadcaster, campaign))
         {
-            var availableDrops = await BotUser.TwitchRepository.FetchAvailableDropsAsync(broadcaster.Id);
-            if (availableDrops is null ||
-                !availableDrops.Any(drop => drop is not null && drop.Id == campaign.Id))
-            {
-                return null;
-            }
+            return null;
         }
 
         return broadcaster;
+    }
+
+    private async Task<bool> ChannelOffersCampaignAsync(User broadcaster, AbstractCampaign campaign)
+    {
+        if (campaign is not DropCampaign)
+        {
+            return true;
+        }
+
+        var offeredCampaigns = await BotUser.TwitchRepository.FetchDropCampaignsProgressAsync(broadcaster);
+        return offeredCampaigns is not null &&
+               offeredCampaigns.Any(offered => offered is not null &&
+                   string.Equals(offered.Id, campaign.Id, StringComparison.Ordinal));
     }
 
     private bool IsRightGameForCampaign(User broadcaster, AbstractCampaign campaign)
@@ -1787,15 +1795,9 @@ public class TwitchBot : BaseBot<TwitchUser>
                             continue;
                         }
 
-                        if (campaign is DropCampaign)
+                        if (!await ChannelOffersCampaignAsync(candidate, campaign))
                         {
-                            var availableDrops =
-                                await BotUser.TwitchRepository.FetchAvailableDropsAsync(candidate.Id);
-                            if (availableDrops is null ||
-                                !availableDrops.Any(drop => drop is not null && drop.Id == campaign.Id))
-                            {
-                                continue;
-                            }
+                            continue;
                         }
 
                         tempBroadcaster = candidate;
@@ -1926,15 +1928,7 @@ public class TwitchBot : BaseBot<TwitchUser>
                         continue;
                     }
 
-                    var availableDrops =
-                        await BotUser.TwitchRepository.FetchAvailableDropsAsync(candidateBroadcaster.Id);
-
-                    if (availableDrops is null || availableDrops.Count == 0)
-                    {
-                        continue;
-                    }
-
-                    if (availableDrops.Any(drop => drop is not null && drop.Id == campaign.Id))
+                    if (await ChannelOffersCampaignAsync(candidateBroadcaster, campaign))
                     {
                         return (campaign, candidateBroadcaster);
                     }
