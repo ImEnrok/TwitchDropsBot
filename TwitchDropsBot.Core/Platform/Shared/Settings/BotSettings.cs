@@ -32,6 +32,7 @@ public class BotSettings
     public string? GenericWebhookUrl { get; set; } = "";
     public bool CloseToTray { get; set; } = false;
     public bool CheckForUpdatesOnStartup { get; set; } = false;
+    public bool HotkeysEnabled { get; set; } = false;
 
     [JsonObjectCreationHandling(JsonObjectCreationHandling.Populate)]
     public Dictionary<string, string> GameAliases { get; set; } = new(StringComparer.OrdinalIgnoreCase);

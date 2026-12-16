@@ -43,6 +43,7 @@ public class ProfileBackupServiceTests
             GenericWebhookUrl = SecretGenericWebhook,
             CloseToTray = true,
             CheckForUpdatesOnStartup = true,
+            HotkeysEnabled = true,
             GameAliases = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
             {
                 ["gta"] = "Grand Theft Auto",
@@ -233,6 +234,7 @@ public class ProfileBackupServiceTests
         Assert.False(merged.NotifyOnAuth);
         Assert.True(merged.CloseToTray);
         Assert.True(merged.CheckForUpdatesOnStartup);
+        Assert.True(merged.HotkeysEnabled);
         Assert.Equal("Grand Theft Auto", merged.GameAliases["gta"]);
         Assert.Equal("Call of Duty", merged.GameAliases["COD"]);
         Assert.False(merged.GameAliases.ContainsKey("old"));
@@ -554,6 +556,7 @@ public class ProfileBackupServiceTests
         Assert.Equal(source.NotifyOnAuth, restored.NotifyOnAuth);
         Assert.Equal(source.CloseToTray, restored.CloseToTray);
         Assert.Equal(source.CheckForUpdatesOnStartup, restored.CheckForUpdatesOnStartup);
+        Assert.Equal(source.HotkeysEnabled, restored.HotkeysEnabled);
         Assert.Equal("Grand Theft Auto", restored.GameAliases["gta"]);
         Assert.Equal("Call of Duty", restored.GameAliases["COD"]);
 

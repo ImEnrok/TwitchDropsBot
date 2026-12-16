@@ -41,6 +41,7 @@ public sealed class SettingsDraft
     public string Theme { get; set; } = "System";
     public string Language { get; set; } = "en";
     public bool CheckForUpdatesOnStartup { get; set; }
+    public bool HotkeysEnabled { get; set; }
     public bool ScheduleEnabled { get; set; }
     public string ScheduleStart { get; set; } = "00:00";
     public string ScheduleEnd { get; set; } = "23:59";
@@ -69,6 +70,7 @@ public sealed class SettingsDraft
             Theme = SettingsDraftMapper.NormalizeTheme(settings.Theme),
             Language = SettingsDraftMapper.NormalizeLanguage(settings.Language),
             CheckForUpdatesOnStartup = settings.CheckForUpdatesOnStartup,
+            HotkeysEnabled = settings.HotkeysEnabled,
             ScheduleEnabled = settings.ScheduleEnabled,
             ScheduleStart = string.IsNullOrWhiteSpace(settings.ScheduleStart) ? "00:00" : settings.ScheduleStart,
             ScheduleEnd = string.IsNullOrWhiteSpace(settings.ScheduleEnd) ? "23:59" : settings.ScheduleEnd,
@@ -240,6 +242,7 @@ public static class SettingsDraftMapper
         settings.Theme = NormalizeTheme(draft.Theme);
         settings.Language = NormalizeLanguage(draft.Language);
         settings.CheckForUpdatesOnStartup = draft.CheckForUpdatesOnStartup;
+        settings.HotkeysEnabled = draft.HotkeysEnabled;
         settings.ScheduleEnabled = draft.ScheduleEnabled;
         settings.ScheduleStart = NormalizeScheduleTimeOrDefault(draft.ScheduleStart, "00:00");
         settings.ScheduleEnd = NormalizeScheduleTimeOrDefault(draft.ScheduleEnd, "23:59");

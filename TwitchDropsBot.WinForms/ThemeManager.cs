@@ -249,14 +249,45 @@ namespace TwitchDropsBot.WinForms
                 {
                     Generation = existing?.Generation ?? -1,
                     Palette = existing?.Palette,
-                    Accent = true
+                    Accent = true,
+                    Danger = existing?.Danger ?? false
                 };
                 AppliedControls.Remove(button);
                 AppliedControls.Add(button, updated);
 
                 if (existing != null && existing.Generation == _generation)
                 {
-                    StyleButton(button, _currentPalette, accent: true);
+                    StyleButton(button, _currentPalette, accent: true, danger: updated.Danger);
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        public static void SetDanger(Button? button)
+        {
+            if (button == null || button.IsDisposed || button.Disposing)
+            {
+                return;
+            }
+
+            try
+            {
+                AppliedControls.TryGetValue(button, out var existing);
+                var updated = new AppliedInfo
+                {
+                    Generation = existing?.Generation ?? -1,
+                    Palette = existing?.Palette,
+                    Accent = existing?.Accent ?? false,
+                    Danger = true
+                };
+                AppliedControls.Remove(button);
+                AppliedControls.Add(button, updated);
+
+                if (existing != null && existing.Generation == _generation)
+                {
+                    StyleButton(button, _currentPalette, accent: updated.Accent, danger: true);
                 }
             }
             catch
@@ -282,6 +313,7 @@ namespace TwitchDropsBot.WinForms
                 var from = info?.Palette ?? SystemDefaultPalette;
                 var to = _currentPalette;
                 var accent = info?.Accent ?? false;
+                var danger = info?.Danger ?? false;
 
                 switch (control)
                 {
@@ -345,7 +377,7 @@ namespace TwitchDropsBot.WinForms
                         linkLabel.DisabledLinkColor = to.Muted;
                         break;
                     case Button button:
-                        StyleButton(button, to, accent);
+                        StyleButton(button, to, accent, danger);
                         break;
                     case CheckBox checkBox:
                         checkBox.UseVisualStyleBackColor = false;
@@ -389,7 +421,8 @@ namespace TwitchDropsBot.WinForms
                 {
                     Generation = _generation,
                     Palette = to,
-                    Accent = accent
+                    Accent = accent,
+                    Danger = danger
                 });
             }
             catch
@@ -398,13 +431,21 @@ namespace TwitchDropsBot.WinForms
             }
         }
 
-        private static void StyleButton(Button button, ThemePalette to, bool accent)
+        private static void StyleButton(Button button, ThemePalette to, bool accent, bool danger = false)
         {
             button.UseVisualStyleBackColor = false;
             button.FlatStyle = FlatStyle.Flat;
             var appearance = button.FlatAppearance;
             appearance.BorderSize = 1;
-            if (accent)
+            if (danger)
+            {
+                button.BackColor = to.Error;
+                button.ForeColor = to.IsDark ? Color.Black : Color.White;
+                appearance.BorderColor = Darken(to.Error, 0.2f);
+                appearance.MouseOverBackColor = Lighten(to.Error, 0.12f);
+                appearance.MouseDownBackColor = Darken(to.Error, 0.12f);
+            }
+            else if (accent)
             {
                 button.BackColor = to.Accent;
                 button.ForeColor = to.AccentText;
@@ -680,6 +721,7 @@ namespace TwitchDropsBot.WinForms
             public int Generation { get; init; }
             public ThemePalette? Palette { get; init; }
             public bool Accent { get; init; }
+            public bool Danger { get; init; }
         }
 
         private sealed class ThemeColorTable : ProfessionalColorTable

@@ -460,6 +460,7 @@ public class SettingsEditingTests
             Theme = "Dark",
             Language = "ru",
             CheckForUpdatesOnStartup = true,
+            HotkeysEnabled = true,
             ScheduleEnabled = true,
             ScheduleStart = "08:00",
             ScheduleEnd = "20:00",
@@ -500,6 +501,7 @@ public class SettingsEditingTests
         Assert.Equal("Dark", draft.Theme);
         Assert.Equal("ru", draft.Language);
         Assert.True(draft.CheckForUpdatesOnStartup);
+        Assert.True(draft.HotkeysEnabled);
         Assert.True(draft.ScheduleEnabled);
         Assert.Equal("08:00", draft.ScheduleStart);
         Assert.Equal("20:00", draft.ScheduleEnd);
@@ -527,6 +529,7 @@ public class SettingsEditingTests
         draft.Theme = "Dark";
         draft.Language = "ru";
         draft.CheckForUpdatesOnStartup = true;
+        draft.HotkeysEnabled = true;
         draft.ScheduleEnabled = true;
         draft.ScheduleStart = "09:15";
         draft.ScheduleEnd = "18:45";
@@ -544,9 +547,11 @@ public class SettingsEditingTests
         Assert.Equal("Dark", settings.Theme);
         Assert.Equal("ru", settings.Language);
         Assert.True(settings.CheckForUpdatesOnStartup);
+        Assert.True(settings.HotkeysEnabled);
         Assert.True(settings.ScheduleEnabled);
         Assert.Equal("09:15", settings.ScheduleStart);
         Assert.Equal("18:45", settings.ScheduleEnd);
         Assert.Equal("en", new BotSettings().Language);
+        Assert.False(new BotSettings().HotkeysEnabled);
     }
 }

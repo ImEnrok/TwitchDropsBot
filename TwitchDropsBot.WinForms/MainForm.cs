@@ -46,6 +46,7 @@ namespace TwitchDropsBot.WinForms
         private bool _notificationSubscribed;
         private bool _startupAborted;
         private bool _accountActionInProgress;
+        private bool _hotkeysEnabled;
         private int _startupUpdateCheckStarted;
         private int _restoredSelectedTabIndex = -1;
         private System.Windows.Forms.Timer? _statusTimer;
@@ -61,7 +62,6 @@ namespace TwitchDropsBot.WinForms
         private Button _buttonOpenConfig = null!;
         private Button _buttonToggleAccount = null!;
         private Button _buttonReloginAccount = null!;
-        private Button _buttonRemoveAccount = null!;
         private Button _buttonEnableDisabled = null!;
         private StatusStrip _statusStrip = null!;
         private ToolStripStatusLabel _statusSummaryLabel = null!;
@@ -258,14 +258,12 @@ namespace TwitchDropsBot.WinForms
                 _buttonOpenLogs.Text = L("main.button.openLogs");
                 _buttonOpenConfig.Text = L("main.button.openConfig");
                 _buttonReloginAccount.Text = L("main.button.relogin");
-                _buttonRemoveAccount.Text = L("main.button.removeAccount");
                 _buttonEnableDisabled.Text = L("main.button.enable");
 
                 if (_accountToolTip != null)
                 {
                     _accountToolTip.SetToolTip(_buttonToggleAccount, L("main.tooltip.toggleAccount"));
                     _accountToolTip.SetToolTip(_buttonReloginAccount, L("main.tooltip.relogin"));
-                    _accountToolTip.SetToolTip(_buttonRemoveAccount, L("main.tooltip.removeAccount"));
                     _accountToolTip.SetToolTip(_buttonEnableDisabled, L("main.tooltip.enableDisabled"));
                 }
 
@@ -364,25 +362,13 @@ namespace TwitchDropsBot.WinForms
             };
             _buttonReloginAccount.Click += buttonReloginAccount_Click;
 
-            _buttonRemoveAccount = new Button
-            {
-                Anchor = AnchorStyles.Top | AnchorStyles.Left,
-                Location = new Point(6, 266),
-                Name = "buttonRemoveAccount",
-                Size = new Size(189, 23),
-                TabIndex = 20,
-                Text = L("main.button.removeAccount"),
-                UseVisualStyleBackColor = true
-            };
-            _buttonRemoveAccount.Click += buttonRemoveAccount_Click;
-
             _buttonEnableDisabled = new Button
             {
                 Anchor = AnchorStyles.Top | AnchorStyles.Left,
-                Location = new Point(6, 292),
+                Location = new Point(6, 266),
                 Name = "buttonEnableDisabled",
                 Size = new Size(189, 23),
-                TabIndex = 21,
+                TabIndex = 20,
                 Text = L("main.button.enable"),
                 UseVisualStyleBackColor = true
             };
@@ -391,7 +377,6 @@ namespace TwitchDropsBot.WinForms
             _accountToolTip = new ToolTip(components);
             _accountToolTip.SetToolTip(_buttonToggleAccount, L("main.tooltip.toggleAccount"));
             _accountToolTip.SetToolTip(_buttonReloginAccount, L("main.tooltip.relogin"));
-            _accountToolTip.SetToolTip(_buttonRemoveAccount, L("main.tooltip.removeAccount"));
             _accountToolTip.SetToolTip(_buttonEnableDisabled, L("main.tooltip.enableDisabled"));
 
             groupBox1.Controls.Add(_buttonSettings);
@@ -399,7 +384,6 @@ namespace TwitchDropsBot.WinForms
             groupBox1.Controls.Add(_buttonOpenConfig);
             groupBox1.Controls.Add(_buttonToggleAccount);
             groupBox1.Controls.Add(_buttonReloginAccount);
-            groupBox1.Controls.Add(_buttonRemoveAccount);
             groupBox1.Controls.Add(_buttonEnableDisabled);
             tabControl1.SelectedIndexChanged += TabControl1_SelectedIndexChanged;
 
@@ -564,6 +548,7 @@ namespace TwitchDropsBot.WinForms
                 checkBoxStartup.Checked = settings.LaunchOnStartup;
                 checkBoxMinimizeInTray.Checked = settings.MinimizeInTray;
                 checkBoxConnectedAccounts.Checked = settings.TwitchSettings?.OnlyConnectedAccounts ?? false;
+                _hotkeysEnabled = settings.HotkeysEnabled;
                 FillFavouriteGamesList(settings.FavouriteGames);
             }
             finally
@@ -631,6 +616,9 @@ namespace TwitchDropsBot.WinForms
         {
             try
             {
+                if (!_hotkeysEnabled)
+                    return base.ProcessCmdKey(ref msg, keyData);
+
                 if (keyData == Keys.F5)
                 {
                     RefreshActiveTabInventory();
@@ -1394,10 +1382,15 @@ namespace TwitchDropsBot.WinForms
         {
             try
             {
-                using var form = new SettingsForm(_settingsManager, _notificationService, _logger);
-                if (form.ShowDialog(this) == DialogResult.OK)
+                using var form = new SettingsForm(
+                    _settingsManager,
+                    _notificationService,
+                    _logger,
+                    RemoveAccountFromSettingsAsync);
+                var result = form.ShowDialog(this);
+                ReloadSettingsUi();
+                if (result == DialogResult.OK)
                 {
-                    ReloadSettingsUi();
                     ApplyThemeFromSettings();
                     ApplyLocalizationFromSettings();
                     SetTransientStatus(L("main.status.settingsSaved"));
@@ -1609,11 +1602,6 @@ namespace TwitchDropsBot.WinForms
             await RunAccountActionAsync(ToggleSelectedAccountAsync);
         }
 
-        private async void buttonRemoveAccount_Click(object? sender, EventArgs e)
-        {
-            await RunAccountActionAsync(RemoveSelectedAccountAsync);
-        }
-
         private void buttonEnableDisabled_Click(object? sender, EventArgs e)
         {
             if (_accountActionInProgress)
@@ -1797,43 +1785,45 @@ namespace TwitchDropsBot.WinForms
             return Task.CompletedTask;
         }
 
-        private async Task RemoveSelectedAccountAsync()
+        private async Task<bool> RemoveAccountFromSettingsAsync(string id, string login, IWin32Window owner)
         {
-            var activeTab = GetActiveUserTab();
-            if (activeTab == null)
-                return;
-
-            var user = activeTab.User;
-            var login = string.IsNullOrWhiteSpace(user.Login) ? user.Id : user.Login;
-
-            var confirmation = MessageBox.Show(
-                this,
-                L("main.remove.confirm.text", login),
-                L("main.remove.confirm.title"),
-                MessageBoxButtons.YesNo,
-                MessageBoxIcon.Warning,
-                MessageBoxDefaultButton.Button2);
-            if (confirmation != DialogResult.Yes)
-                return;
-
-            await StopUserAsync(user);
-
             try
             {
-                _settingsManager.Update(settings =>
+                var settings = _settingsManager.Read();
+                var configured = TwitchAccountSettingsEditor.Find(settings, id, login);
+                if (configured == null)
+                    return false;
+
+                var removed = false;
+                _settingsManager.Update(current =>
                 {
-                    TwitchAccountSettingsEditor.Remove(settings, user.Id, user.Login);
+                    removed = TwitchAccountSettingsEditor.Remove(current, configured.Id, configured.Login);
                 });
+                if (!removed)
+                    return false;
+
+                var active = _twitchUsers.FirstOrDefault(user =>
+                    TwitchAccountSettingsEditor.Matches(user.Id, user.Login, configured.Id, configured.Login) ||
+                    TwitchAccountSettingsEditor.Matches(user.Id, user.Login, id, login));
+                if (active != null)
+                {
+                    await StopUserAsync(active);
+                    RemoveUserTabAndFromList(active);
+                    EnsurePlaceholderTabIfEmpty();
+                }
+
+                var display = string.IsNullOrWhiteSpace(configured.Login)
+                    ? (string.IsNullOrWhiteSpace(configured.Id) ? login : configured.Id)
+                    : configured.Login;
+                SetTransientStatus(L("main.status.accountRemoved", display));
+                return true;
             }
             catch (Exception ex)
             {
                 _logger?.LogError(ex, "Unable to remove account from configuration");
-                MessageBox.Show(this, L("main.remove.failed"), L("app.title"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(owner ?? this, L("main.remove.failed"), L("app.title"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return false;
             }
-
-            RemoveUserTabAndFromList(user);
-            EnsurePlaceholderTabIfEmpty();
-            SetTransientStatus(L("main.status.accountRemoved", login));
         }
 
         private async Task RunAccountActionAsync(Func<Task> action)
@@ -2020,7 +2010,6 @@ namespace TwitchDropsBot.WinForms
                 {
                     SetAccountButton(_buttonToggleAccount, false, L("main.button.toggleAccount"));
                     SetAccountButton(_buttonReloginAccount, false, L("main.button.relogin"));
-                    SetAccountButton(_buttonRemoveAccount, false, L("main.button.removeAccount"));
                 }
                 else
                 {
@@ -2028,7 +2017,6 @@ namespace TwitchDropsBot.WinForms
                     var enabled = settings?.Enabled ?? true;
                     SetAccountButton(_buttonToggleAccount, !busy, enabled ? L("main.button.toggleAccount") : L("main.button.enableAccount"));
                     SetAccountButton(_buttonReloginAccount, !busy, L("main.button.relogin"));
-                    SetAccountButton(_buttonRemoveAccount, !busy, L("main.button.removeAccount"));
                 }
 
                 var hasDisabledAccounts = TwitchAccountSettingsEditor.GetDisabled(_settingsManager.Read()).Count > 0;

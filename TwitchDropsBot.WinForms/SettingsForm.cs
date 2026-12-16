@@ -52,6 +52,11 @@ namespace TwitchDropsBot.WinForms
         private TextBox _preferredChannelsTextBox = null!;
         private TextBox _manualChannelTextBox = null!;
         private Label _noAccountsLabel = null!;
+        private Button _removeAccountButton = null!;
+
+        private Label _hotkeysStatusLabel = null!;
+        private Button _hotkeysToggleButton = null!;
+        private readonly Func<string, string, IWin32Window, Task<bool>>? _removeAccountAsync;
 
         private Button _exportProfileButton = null!;
         private Button _importProfileButton = null!;
@@ -78,11 +83,16 @@ namespace TwitchDropsBot.WinForms
 
         private static string L(string key, params object[] args) => LocalizationService.T(key, args);
 
-        public SettingsForm(SettingsManager settingsManager, NotificationService notificationService, ILogger? logger = null)
+        public SettingsForm(
+            SettingsManager settingsManager,
+            NotificationService notificationService,
+            ILogger? logger = null,
+            Func<string, string, IWin32Window, Task<bool>>? removeAccountAsync = null)
         {
             _settingsManager = settingsManager ?? throw new ArgumentNullException(nameof(settingsManager));
             _notificationService = notificationService ?? throw new ArgumentNullException(nameof(notificationService));
             _logger = logger;
+            _removeAccountAsync = removeAccountAsync;
 
             _settings = _settingsManager.Read();
             _settings.TwitchSettings ??= new TwitchSettings();
@@ -184,6 +194,7 @@ namespace TwitchDropsBot.WinForms
 
             AddSection(BuildNotificationsSection());
             AddSection(BuildGeneralSection());
+            AddSection(BuildHotkeysSection());
             AddSection(BuildScheduleSection());
             AddSection(BuildAvoidGamesSection());
             AddSection(BuildAccountsSection());
@@ -415,6 +426,91 @@ namespace TwitchDropsBot.WinForms
             };
         }
 
+        private GroupBox BuildHotkeysSection()
+        {
+            var layout = CreateRowsLayout();
+
+            var hint = new Label
+            {
+                Text = L("settings.hint.hotkeys"),
+                AutoSize = true,
+                MaximumSize = new Size(700, 0),
+                ForeColor = SystemColors.GrayText
+            };
+            AddSpanRow(layout, hint);
+
+            AddHotkeyRow(layout, "F5", L("settings.hotkeys.refresh"));
+            AddHotkeyRow(layout, "Ctrl+F", L("settings.hotkeys.search"));
+            AddHotkeyRow(layout, "Ctrl+1 ... Ctrl+9", L("settings.hotkeys.tabs"));
+            AddHotkeyRow(layout, "Esc", L("settings.hotkeys.minimize"));
+
+            _hotkeysStatusLabel = new Label
+            {
+                Name = "hotkeysStatusLabel",
+                AutoSize = true,
+                MaximumSize = new Size(700, 0)
+            };
+            AddSpanRow(layout, _hotkeysStatusLabel);
+
+            _hotkeysToggleButton = new Button
+            {
+                Name = "hotkeysToggleButton",
+                AutoSize = true
+            };
+            _hotkeysToggleButton.Click += HotkeysToggleButton_Click;
+            AddSpanRow(layout, _hotkeysToggleButton);
+
+            return CreateSectionGroup(L("settings.section.hotkeys"), layout);
+        }
+
+        private static void AddHotkeyRow(TableLayoutPanel layout, string keys, string description)
+        {
+            var descriptionLabel = new Label
+            {
+                Text = description,
+                AutoSize = true
+            };
+            AddRow(layout, keys, descriptionLabel);
+        }
+
+        private void UpdateHotkeysUi()
+        {
+            if (_hotkeysToggleButton == null || _hotkeysToggleButton.IsDisposed)
+                return;
+
+            _hotkeysToggleButton.Text = _draft.HotkeysEnabled
+                ? L("settings.button.deactivateHotkeys")
+                : L("settings.button.activateHotkeys");
+            if (_hotkeysStatusLabel != null && !_hotkeysStatusLabel.IsDisposed)
+            {
+                _hotkeysStatusLabel.Text = _draft.HotkeysEnabled
+                    ? L("settings.hotkeys.status.active")
+                    : L("settings.hotkeys.status.inactive");
+            }
+        }
+
+        private void HotkeysToggleButton_Click(object? sender, EventArgs e)
+        {
+            try
+            {
+                var enabled = !_draft.HotkeysEnabled;
+                _settingsManager.Update(settings => settings.HotkeysEnabled = enabled);
+                _draft.HotkeysEnabled = enabled;
+                UpdateHotkeysUi();
+                _logger?.LogInformation("Hotkeys {State} from settings dialog", enabled ? "enabled" : "disabled");
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogError(ex, "Unable to save hotkey preference");
+                MessageBox.Show(
+                    this,
+                    L("settings.save.error"),
+                    L("settings.title"),
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error);
+            }
+        }
+
         private GroupBox BuildScheduleSection()
         {
             var layout = CreateRowsLayout();
@@ -558,11 +654,103 @@ namespace TwitchDropsBot.WinForms
             {
                 Text = L("settings.hint.accounts"),
                 AutoSize = true,
+                MaximumSize = new Size(700, 0),
                 ForeColor = SystemColors.GrayText
             };
             AddSpanRow(layout, hint);
 
+            _removeAccountButton = new Button
+            {
+                Name = "removeAccountButton",
+                Text = L("settings.button.removeAccount"),
+                AutoSize = true,
+                Margin = new Padding(3, 12, 3, 3)
+            };
+            _removeAccountButton.Click += RemoveAccountButton_Click;
+            ThemeManager.SetDanger(_removeAccountButton);
+            AddSpanRow(layout, _removeAccountButton);
+
+            var removeHint = new Label
+            {
+                Text = L("settings.hint.removeAccount"),
+                AutoSize = true,
+                MaximumSize = new Size(700, 0),
+                ForeColor = SystemColors.GrayText
+            };
+            AddSpanRow(layout, removeHint);
+
             return CreateSectionGroup(L("settings.section.accounts"), layout);
+        }
+
+        private void UpdateRemoveAccountButtonState()
+        {
+            if (_removeAccountButton == null || _removeAccountButton.IsDisposed)
+                return;
+
+            _removeAccountButton.Enabled = _removeAccountAsync != null && _accounts.Count > 0;
+        }
+
+        private async void RemoveAccountButton_Click(object? sender, EventArgs e)
+        {
+            if (_removeAccountAsync == null || _accountsCombo.SelectedItem is not AccountItem item)
+                return;
+
+            var confirmation = MessageBox.Show(
+                this,
+                L("main.remove.confirm.text", item.Display),
+                L("main.remove.confirm.title"),
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning,
+                MessageBoxDefaultButton.Button2);
+            if (confirmation != DialogResult.Yes)
+                return;
+
+            _removeAccountButton.Enabled = false;
+            try
+            {
+                var removed = await _removeAccountAsync(item.Id, item.Login, this);
+                if (!removed || IsDisposed || Disposing)
+                    return;
+
+                _settings.TwitchSettings?.TwitchUsers.RemoveAll(user =>
+                    user != null && TwitchAccountSettingsEditor.Matches(user.Id, user.Login, item.Id, item.Login));
+                _draft.Users.Remove(item.Key);
+                _accounts.Remove(item);
+
+                _suppressAccountEvents = true;
+                try
+                {
+                    _accountsCombo.Items.Remove(item);
+                    _currentAccountKey = null;
+                    if (_accountsCombo.Items.Count > 0)
+                        _accountsCombo.SelectedIndex = 0;
+                    _noAccountsLabel.Visible = _accounts.Count == 0;
+                    _accountsCombo.Enabled = _accounts.Count > 0;
+                    LoadAccountIntoUi();
+                }
+                finally
+                {
+                    _suppressAccountEvents = false;
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogError(ex, "Unable to remove account from settings dialog");
+                if (!IsDisposed && !Disposing)
+                {
+                    MessageBox.Show(
+                        this,
+                        L("main.remove.failed"),
+                        L("app.title"),
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Warning);
+                }
+            }
+            finally
+            {
+                if (!IsDisposed && !Disposing)
+                    UpdateRemoveAccountButtonState();
+            }
         }
 
         private GroupBox BuildBackupSection()
@@ -1121,6 +1309,7 @@ namespace TwitchDropsBot.WinForms
             _onlyFavouriteGamesCheckBox.Checked = _draft.OnlyFavouriteGames;
             _onlyConnectedAccountsCheckBox.Checked = _draft.OnlyConnectedAccounts;
             _checkForUpdatesCheckBox.Checked = _draft.CheckForUpdatesOnStartup;
+            UpdateHotkeysUi();
 
             _scheduleEnabledCheckBox.Checked = _draft.ScheduleEnabled;
             _scheduleStartTextBox.Text = _draft.ScheduleStart ?? string.Empty;
@@ -1145,7 +1334,7 @@ namespace TwitchDropsBot.WinForms
                     if (_accounts.Any(a => string.Equals(a.Key, key, StringComparison.OrdinalIgnoreCase)))
                         continue;
                     var display = string.IsNullOrWhiteSpace(user.Login) ? key : user.Login;
-                    var item = new AccountItem(key, display);
+                    var item = new AccountItem(key, display, user.Id ?? string.Empty, user.Login ?? string.Empty);
                     _accounts.Add(item);
                     _accountsCombo.Items.Add(item);
                 }
@@ -1156,6 +1345,7 @@ namespace TwitchDropsBot.WinForms
                     _accountsCombo.SelectedIndex = 0;
 
                 LoadAccountIntoUi();
+                UpdateRemoveAccountButtonState();
             }
             finally
             {
@@ -1287,6 +1477,7 @@ namespace TwitchDropsBot.WinForms
                 },
                 Language = _languageCombo.SelectedIndex == 1 ? "ru" : "en",
                 CheckForUpdatesOnStartup = _checkForUpdatesCheckBox.Checked,
+                HotkeysEnabled = _draft.HotkeysEnabled,
                 ScheduleEnabled = _scheduleEnabledCheckBox.Checked,
                 ScheduleStart = _scheduleStartTextBox.Text,
                 ScheduleEnd = _scheduleEndTextBox.Text,
@@ -1474,14 +1665,18 @@ namespace TwitchDropsBot.WinForms
 
         private sealed class AccountItem
         {
-            public AccountItem(string key, string display)
+            public AccountItem(string key, string display, string? id = null, string? login = null)
             {
                 Key = key;
                 Display = display;
+                Id = id ?? string.Empty;
+                Login = login ?? string.Empty;
             }
 
             public string Key { get; }
             public string Display { get; }
+            public string Id { get; }
+            public string Login { get; }
 
             public override string ToString() => Display;
         }

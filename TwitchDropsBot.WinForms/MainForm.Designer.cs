@@ -59,7 +59,7 @@ namespace TwitchDropsBot.WinForms
             tabControl1.Location = new Point(207, 0);
             tabControl1.Name = "tabControl1";
             tabControl1.SelectedIndex = 0;
-            tabControl1.Size = new Size(853, 594);
+            tabControl1.Size = new Size(853, 566);
             tabControl1.TabIndex = 1;
             // 
             // notifyIcon1
@@ -91,7 +91,7 @@ namespace TwitchDropsBot.WinForms
             groupBox1.Dock = DockStyle.Left;
             groupBox1.Location = new Point(0, 0);
             groupBox1.Name = "groupBox1";
-            groupBox1.Size = new Size(201, 594);
+            groupBox1.Size = new Size(201, 566);
             groupBox1.TabIndex = 2;
             groupBox1.TabStop = false;
             groupBox1.Text = "Settings";
@@ -121,7 +121,7 @@ namespace TwitchDropsBot.WinForms
             // buttonUp
             // 
             buttonUp.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
-            buttonUp.Location = new Point(6, 501);
+            buttonUp.Location = new Point(6, 473);
             buttonUp.Name = "buttonUp";
             buttonUp.Size = new Size(60, 23);
             buttonUp.TabIndex = 12;
@@ -132,7 +132,7 @@ namespace TwitchDropsBot.WinForms
             // buttonDown
             // 
             buttonDown.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
-            buttonDown.Location = new Point(70, 501);
+            buttonDown.Location = new Point(70, 473);
             buttonDown.Name = "buttonDown";
             buttonDown.Size = new Size(60, 23);
             buttonDown.TabIndex = 11;
@@ -143,7 +143,7 @@ namespace TwitchDropsBot.WinForms
             // buttonAdd
             // 
             buttonAdd.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
-            buttonAdd.Location = new Point(118, 326);
+            buttonAdd.Location = new Point(118, 298);
             buttonAdd.Name = "buttonAdd";
             buttonAdd.Size = new Size(75, 23);
             buttonAdd.TabIndex = 10;
@@ -154,7 +154,7 @@ namespace TwitchDropsBot.WinForms
             // textBoxNameOfGame
             // 
             textBoxNameOfGame.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
-            textBoxNameOfGame.Location = new Point(6, 326);
+            textBoxNameOfGame.Location = new Point(6, 298);
             textBoxNameOfGame.Name = "textBoxNameOfGame";
             textBoxNameOfGame.Size = new Size(106, 23);
             textBoxNameOfGame.TabIndex = 9;
@@ -164,7 +164,7 @@ namespace TwitchDropsBot.WinForms
             FavGameListBox.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
             FavGameListBox.FormattingEnabled = true;
             FavGameListBox.ItemHeight = 15;
-            FavGameListBox.Location = new Point(6, 356);
+            FavGameListBox.Location = new Point(6, 328);
             FavGameListBox.Name = "FavGameListBox";
             FavGameListBox.Size = new Size(189, 130);
             FavGameListBox.TabIndex = 8;
@@ -172,7 +172,7 @@ namespace TwitchDropsBot.WinForms
             // buttonDelete
             // 
             buttonDelete.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
-            buttonDelete.Location = new Point(134, 501);
+            buttonDelete.Location = new Point(134, 473);
             buttonDelete.Name = "buttonDelete";
             buttonDelete.Size = new Size(60, 23);
             buttonDelete.TabIndex = 7;
@@ -183,7 +183,7 @@ namespace TwitchDropsBot.WinForms
             // buttonAddNewAccount
             // 
             buttonAddNewAccount.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
-            buttonAddNewAccount.Location = new Point(6, 530);
+            buttonAddNewAccount.Location = new Point(6, 502);
             buttonAddNewAccount.Name = "buttonAddNewAccount";
             buttonAddNewAccount.Size = new Size(189, 23);
             buttonAddNewAccount.TabIndex = 5;
@@ -194,7 +194,7 @@ namespace TwitchDropsBot.WinForms
             // buttonPutInTray
             // 
             buttonPutInTray.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
-            buttonPutInTray.Location = new Point(6, 559);
+            buttonPutInTray.Location = new Point(6, 531);
             buttonPutInTray.Name = "buttonPutInTray";
             buttonPutInTray.Size = new Size(189, 23);
             buttonPutInTray.TabIndex = 4;
@@ -228,11 +228,11 @@ namespace TwitchDropsBot.WinForms
             // 
             AutoScaleDimensions = new SizeF(7F, 15F);
             AutoScaleMode = AutoScaleMode.Font;
-            ClientSize = new Size(1060, 594);
+            ClientSize = new Size(1060, 566);
             Controls.Add(groupBox1);
             Controls.Add(tabControl1);
             Icon = (Icon)resources.GetObject("$this.Icon");
-            MinimumSize = new Size(1076, 633);
+            MinimumSize = new Size(1076, 605);
             Name = "MainForm";
             Text = "TwitchDropsBot";
             Resize += Form1_Resize;

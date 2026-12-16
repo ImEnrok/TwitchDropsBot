@@ -35,6 +35,13 @@ The main goal of this project is to help users claim their Twitch and Kick drops
 - [x] Inventory section showing your inventory and current campaigns
 - [x] Button to add new accounts
 
+### Hotkeys (desktop UI)
+Hotkeys are disabled by default. Open **Settings**, go to **Hotkeys**, and press **Activate hotkeys**; the same section lists every shortcut. Hotkeys work while the bot window is active:
+- `F5` - refresh the active account inventory
+- `Ctrl+F` - focus inventory search
+- `Ctrl+1` ... `Ctrl+9` - switch to account tab 1-9
+- `Esc` - minimize the window to tray
+
 ### Console Version
 
 - [x] Fully functional!

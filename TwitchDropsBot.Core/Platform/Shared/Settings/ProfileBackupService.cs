@@ -175,6 +175,7 @@ public static class ProfileBackupService
         current.NotifyOnAuth = document.NotifyOnAuth;
         current.CloseToTray = document.CloseToTray;
         current.CheckForUpdatesOnStartup = document.CheckForUpdatesOnStartup;
+        current.HotkeysEnabled = document.HotkeysEnabled;
         // Global secrets (WebhookURL, TelegramBotToken, TelegramChatId, GenericWebhookUrl) stay as-is.
 
         var aliases = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -419,6 +420,7 @@ public static class ProfileBackupService
         public bool NotifyOnAuth { get; set; } = true;
         public bool CloseToTray { get; set; }
         public bool CheckForUpdatesOnStartup { get; set; }
+        public bool HotkeysEnabled { get; set; }
         public Dictionary<string, string> GameAliases { get; set; } = new();
         public TwitchProfileSettings TwitchSettings { get; set; } = new();
         public KickProfileSettings KickSettings { get; set; } = new();
@@ -451,6 +453,7 @@ public static class ProfileBackupService
                 NotifyOnAuth = settings.NotifyOnAuth,
                 CloseToTray = settings.CloseToTray,
                 CheckForUpdatesOnStartup = settings.CheckForUpdatesOnStartup,
+                HotkeysEnabled = settings.HotkeysEnabled,
                 GameAliases = new Dictionary<string, string>(
                     settings.GameAliases ?? new Dictionary<string, string>(),
                     StringComparer.OrdinalIgnoreCase),
