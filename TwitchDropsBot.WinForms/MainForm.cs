@@ -345,7 +345,7 @@ namespace TwitchDropsBot.WinForms
                 Anchor = AnchorStyles.Top | AnchorStyles.Left,
                 Location = new Point(6, 214),
                 Name = "buttonToggleAccount",
-                Size = new Size(122, 21),
+                Size = new Size(189, 23),
                 TabIndex = 18,
                 Text = L("main.button.toggleAccount"),
                 UseVisualStyleBackColor = true
@@ -355,9 +355,9 @@ namespace TwitchDropsBot.WinForms
             _buttonReloginAccount = new Button
             {
                 Anchor = AnchorStyles.Top | AnchorStyles.Left,
-                Location = new Point(133, 214),
+                Location = new Point(6, 240),
                 Name = "buttonReloginAccount",
-                Size = new Size(62, 21),
+                Size = new Size(189, 23),
                 TabIndex = 19,
                 Text = L("main.button.relogin"),
                 UseVisualStyleBackColor = true
@@ -367,9 +367,9 @@ namespace TwitchDropsBot.WinForms
             _buttonRemoveAccount = new Button
             {
                 Anchor = AnchorStyles.Top | AnchorStyles.Left,
-                Location = new Point(6, 237),
+                Location = new Point(6, 266),
                 Name = "buttonRemoveAccount",
-                Size = new Size(122, 21),
+                Size = new Size(189, 23),
                 TabIndex = 20,
                 Text = L("main.button.removeAccount"),
                 UseVisualStyleBackColor = true
@@ -379,9 +379,9 @@ namespace TwitchDropsBot.WinForms
             _buttonEnableDisabled = new Button
             {
                 Anchor = AnchorStyles.Top | AnchorStyles.Left,
-                Location = new Point(133, 237),
+                Location = new Point(6, 292),
                 Name = "buttonEnableDisabled",
-                Size = new Size(62, 21),
+                Size = new Size(189, 23),
                 TabIndex = 21,
                 Text = L("main.button.enable"),
                 UseVisualStyleBackColor = true
