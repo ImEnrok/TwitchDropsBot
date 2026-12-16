@@ -1582,14 +1582,6 @@ public class TwitchBot : BaseBot<TwitchUser>
                 continue;
             }
 
-            if (string.IsNullOrWhiteSpace(campaign.Game.Slug))
-            {
-                Logger.LogInformation("Removing campaign {campaignName} because game slug is missing.", campaign.Name);
-                BotUser.NoteCampaign(campaign, CampaignNoteKind.CategoryNotFound);
-                campaigns.Remove(campaign);
-                continue;
-            }
-
             Logger.LogInformation("Checking {campaignGameDisplayName} ({campaignName})...",
                 campaign.Game.DisplayName ?? campaign.Game.Name, campaign.Name);
 
@@ -1617,6 +1609,22 @@ public class TwitchBot : BaseBot<TwitchUser>
                 BotUser.NoteCampaign(campaign, CampaignNoteKind.CategoryNotFound);
                 campaigns.Remove(campaign);
                 continue;
+            }
+
+            if (string.IsNullOrWhiteSpace(campaign.Game.Slug))
+            {
+                var gameName = campaign.Game.DisplayName ?? campaign.Game.Name;
+                if (!string.IsNullOrWhiteSpace(gameName))
+                {
+                    var resolvedGame = await BotUser.TwitchRepository.FetchGameByNameAsync(gameName);
+                    if (resolvedGame is not null && !string.IsNullOrWhiteSpace(resolvedGame.Slug))
+                    {
+                        campaign.Game.Slug = resolvedGame.Slug;
+                        campaign.Game.Id ??= resolvedGame.Id;
+                        if (string.IsNullOrWhiteSpace(campaign.Game.DisplayName))
+                            campaign.Game.DisplayName = resolvedGame.DisplayName ?? campaign.Game.Name;
+                    }
+                }
             }
 
             if (string.IsNullOrWhiteSpace(campaign.Game.Slug))
