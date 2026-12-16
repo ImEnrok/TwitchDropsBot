@@ -1,3 +1,5 @@
+![Twitch Drops Bot 1.4.0](docs/social-preview.png)
+
 # Twitch Drops Bot
 
 [![Release](https://img.shields.io/github/v/release/ImEnrok/TwitchDropsBot?label=release)](https://github.com/ImEnrok/TwitchDropsBot/releases/latest)
