@@ -93,9 +93,8 @@ public class UpdateCheckerTests
     [InlineData("1.9.9", "v1.10.0", true)]
     [InlineData("1.10.0", "v1.9.9", false)]
     [InlineData("2.0", "1.99.99", false)]
-    [InlineData("1.2.3", "1.2.3-beta.1", false)]
-    [InlineData("1.2.3", "v1.2.3-rc.1", false)]
-    [InlineData("1.2.2", "v1.2.3-beta.1", true)]
+    [InlineData("1.2.3", "v1.2.3+build.7", false)]
+    [InlineData("1.2.2", "v1.2.3+build-7", true)]
     public async Task CheckAsync_VersionComparison_IsRobust(string current, string tag, bool expectedNewer)
     {
         var json = NewerReleaseJson.Replace("v1.3.0", tag);
@@ -105,6 +104,22 @@ public class UpdateCheckerTests
 
         Assert.NotNull(info);
         Assert.Equal(expectedNewer, info!.IsNewer);
+    }
+
+    [Theory]
+    [InlineData("1.3.0", "v1.3.0-beta.1")]
+    [InlineData("1.2.2", "v1.3.0-beta.1")]
+    [InlineData("1.3.0", "1.3.0-rc.1")]
+    [InlineData("1.2.2", "release-1.3.0-beta.1+build.5")]
+    [InlineData("1.2.2", "c1.3.0-alpha")]
+    public async Task CheckAsync_PrereleaseTagEvenWhenReleaseNotFlagged_ReturnsNull(string current, string tag)
+    {
+        var json = NewerReleaseJson.Replace("v1.3.0", tag);
+        var checker = new GitHubUpdateChecker();
+
+        var info = await checker.CheckAsync(Version.Parse(current), httpClient: Client(new FakeHttpMessageHandler(json)));
+
+        Assert.Null(info);
     }
 
     [Theory]

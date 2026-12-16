@@ -710,7 +710,7 @@ public class NotificationServiceTests : IDisposable
         var user = new TestBotUser("tester");
 
         await service.SendClaimNotification(user, "Game", "Campaign", "Item A", "img",
-            "twitch-tester-c1", "CODE-A", isLastDrop: false);
+            "twitch-tester-c1", null, isLastDrop: false);
 
         Assert.Empty(handler.Requests);
         Assert.Empty(raised);
@@ -723,6 +723,40 @@ public class NotificationServiceTests : IDisposable
         Assert.Contains(handler.Requests, request => request.Url.StartsWith("https://api.telegram.org/", StringComparison.Ordinal));
         var notification = Assert.Single(raised);
         Assert.Contains("Item B", notification.Title);
+    }
+
+    [Fact]
+    public async Task SendClaimNotification_Condensed_CodeRewardNonLastDropAlwaysNotifiesAndDedupes()
+    {
+        var settings = WebhookSettings(s =>
+        {
+            s.CondensedNotifications = true;
+            s.WebhookURL = string.Empty;
+        });
+        var handler = new RecordingHandler();
+        var service = CreateService(settings, handler);
+        var raised = RecordNotifications(service);
+        var user = new TestBotUser("tester");
+
+        await service.SendClaimNotification(user, "Game", "Campaign", "Code Item", "img",
+            "twitch-tester-c1", "CODE-ONLY", isLastDrop: false);
+
+        var request = Assert.Single(handler.Requests);
+        using (var document = JsonDocument.Parse(request.Body!))
+        {
+            Assert.Equal("claim", document.RootElement.GetProperty("eventType").GetString());
+            Assert.Equal("CODE-ONLY", document.RootElement.GetProperty("code").GetString());
+        }
+
+        var notification = Assert.Single(raised);
+        Assert.Contains("Code Item", notification.Title);
+        Assert.Contains("CODE-ONLY", notification.Message);
+
+        await service.SendClaimNotification(user, "Game", "Campaign", "Code Item", "img",
+            "twitch-tester-c1", "CODE-ONLY", isLastDrop: false);
+
+        Assert.Single(handler.Requests);
+        Assert.Single(raised);
     }
 
     [Fact]

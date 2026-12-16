@@ -170,6 +170,13 @@ namespace TwitchDropsBot.WinForms
                 throw new InvalidOperationException("Unable to start the update helper process.");
         }
 
+        public void DiscardPreparedUpdate(UpdateInstallPlan plan)
+        {
+            ArgumentNullException.ThrowIfNull(plan);
+            TryDeleteDirectory(plan.UpdateDirectory);
+            _logger?.LogInformation("Discarded prepared update in {Directory}.", plan.UpdateDirectory);
+        }
+
         public static string GetReleasesPageUrl()
             => $"https://github.com/{GitHubUpdateChecker.DefaultRepository}/releases";
 

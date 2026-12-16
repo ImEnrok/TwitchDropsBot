@@ -44,7 +44,7 @@ The main goal of this project is to help users claim their Twitch and Kick drops
 
 ### Docker
 
-Prebuilt images are published to `ghcr.io/imenrok/twitchdropsbot:latest` from tags and `master`. You can also build the image locally with the root `Dockerfile` and `docker-compose.yml`:
+Prebuilt images are published to `ghcr.io/imenrok/twitchdropsbot`. The `:latest` tag is updated from validated stable version tags and `master`; prerelease tags and manual builds publish only their own version or SHA tags. Every image publish runs the Core tests first and is serialized to avoid tag races. You can also build the image locally with the root `Dockerfile` and `docker-compose.yml`:
 
 ```bash
 docker compose build
@@ -85,7 +85,7 @@ Whenever a new version is ready, it is published on the [Releases](https://githu
 
 Every release includes a `SHA256SUMS.txt` file with SHA-256 checksums for all archives. Builds triggered manually from a development branch are published as prereleases (version `0.0.0-dev`) and are not offered as stable updates.
 
-Release tags must be numeric versions with 2 to 4 numeric parts, optionally prefixed with `v`, `c` or `release-` (for example `1.3.0`, `v1.3.0`, `c1.3.0` or `release-1.3.0`). The release workflow derives the build version from the tag, so the version shown by the app matches the tag used by the update checker. Unsupported tag formats fail the workflow before publishing.
+Release tags must be numeric versions with 2 to 4 numeric parts, optionally prefixed with `v`, `c` or `release-` (for example `1.3.0`, `v1.3.0`, `c1.3.0` or `release-1.3.0`) and may include a prerelease suffix such as `1.4.0-beta.1` or `v1.4.0-rc.1`. The release workflow derives the build version from the tag, so the version shown by the app matches the tag used by the update checker. Tags with a prerelease suffix are published as GitHub prereleases, and the update checker ignores prerelease tags even if a release was not flagged as prerelease. Unsupported tag formats fail the workflow before publishing.
 
 #### In-app updates (Windows)
 
@@ -94,7 +94,7 @@ The WinForms app can check for updates in **Settings > Updates**. After the star
 - **Check for updates** asks the GitHub Releases API for the latest stable release and compares its version with the installed app version.
 - **Download and install** downloads the WinForms x64 zip into `%TEMP%\TwitchDropsBot\update-<tag>`, verifies its SHA-256 checksum against `SHA256SUMS.txt` when the release provides one, checks the archive for unsafe paths and extracts it to a staging folder.
 - After confirmation, the app closes and a hidden helper script waits for it to exit, copies the new files with `robocopy` while excluding `config.json*`, `*.bak` and `logs`, and restarts the app. Update steps are written to `update.log` in the temporary update folder.
-- If no checksum file is published, the installer shows a warning before continuing. The **Open release page** button opens the GitHub release page for manual download.
+- If no checksum file is published, the app shows a Yes/No warning (default **No**) before installing; choosing **No** cancels the update and removes the downloaded temporary files. The **Open release page** button opens the GitHub release page for manual download.
 
 #### Installing msquic
 

@@ -33,9 +33,9 @@
             AuthCode = new Label();
             buttonCancel = new Button();
             SuspendLayout();
-            // 
+            //
             // linkLabel1
-            // 
+            //
             linkLabel1.AutoSize = true;
             linkLabel1.Location = new Point(65, 9);
             linkLabel1.Name = "linkLabel1";
@@ -44,27 +44,27 @@
             linkLabel1.TabStop = true;
             linkLabel1.Text = "https://www.twitch.tv/activate";
             linkLabel1.LinkClicked += linkLabel1_LinkClicked;
-            // 
+            //
             // AuthStatus
-            // 
+            //
             AuthStatus.AutoSize = true;
             AuthStatus.Location = new Point(65, 123);
             AuthStatus.Name = "AuthStatus";
             AuthStatus.Size = new Size(183, 15);
             AuthStatus.TabIndex = 1;
             AuthStatus.Text = "Waiting for user to authenticate...";
-            // 
+            //
             // AuthCode
-            // 
+            //
             AuthCode.AutoSize = true;
             AuthCode.Location = new Point(65, 61);
             AuthCode.Name = "AuthCode";
             AuthCode.Size = new Size(35, 15);
             AuthCode.TabIndex = 2;
             AuthCode.Text = "Code";
-            // 
+            //
             // buttonCancel
-            // 
+            //
             buttonCancel.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
             buttonCancel.Location = new Point(222, 160);
             buttonCancel.Name = "buttonCancel";
@@ -73,9 +73,9 @@
             buttonCancel.Text = "Cancel";
             buttonCancel.UseVisualStyleBackColor = true;
             buttonCancel.Click += buttonCancel_Click;
-            // 
+            //
             // AuthDevice
-            // 
+            //
             AutoScaleDimensions = new SizeF(7F, 15F);
             AutoScaleMode = AutoScaleMode.Font;
             CancelButton = buttonCancel;

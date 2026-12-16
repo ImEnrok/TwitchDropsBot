@@ -28,8 +28,10 @@ public class TwitchUser : BotUser
     private static readonly TimeSpan RunStopTimeout = TimeSpan.FromSeconds(5);
 
     private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
+    private readonly object _stateLock = new();
     private TwitchBot _baseBot;
     private Task? _runTask;
+    private CancellationTokenSource? _pendingRestartCts;
 
     private InventoryRefreshResult? _refreshInventoryResult;
     public InventoryRefreshResult? RefreshInventoryResult
@@ -287,19 +289,22 @@ public class TwitchUser : BotUser
         await _lifecycleLock.WaitAsync();
         try
         {
-            if (_runTask is { IsCompleted: false })
+            lock (_stateLock)
             {
-                runTask = _runTask;
-            }
-            else
-            {
-                if (CancellationTokenSource is null || CancellationTokenSource.IsCancellationRequested)
+                if (_runTask is { IsCompleted: false })
                 {
-                    CancellationTokenSource = new CancellationTokenSource();
+                    runTask = _runTask;
                 }
+                else
+                {
+                    if (CancellationTokenSource is null || CancellationTokenSource.IsCancellationRequested)
+                    {
+                        CancellationTokenSource = new CancellationTokenSource();
+                    }
 
-                _runTask = RunBotLoopAsync();
-                runTask = _runTask;
+                    _runTask = RunBotLoopAsync();
+                    runTask = _runTask;
+                }
             }
         }
         finally
@@ -312,33 +317,45 @@ public class TwitchUser : BotUser
 
     /// <summary>
     /// Stops the current run and starts a fresh one with a new cancellation token.
-    /// Never lets two bot loops run at the same time.
+    /// Never lets two bot loops run at the same time, and does not expose the fresh token
+    /// until the previous run has fully completed so in-flight repository calls keep observing cancellation.
     /// </summary>
     public async Task ReloadAsync()
     {
         await _lifecycleLock.WaitAsync();
         try
         {
-            var previousRun = _runTask;
-            CancelCurrentTokenSource();
+            Task? previousRun;
+            lock (_stateLock)
+            {
+                previousRun = _runTask;
+                CancelTokenSource(CancellationTokenSource);
+                var pending = _pendingRestartCts;
+                _pendingRestartCts = null;
+                CancelTokenSource(pending);
+            }
 
             if (previousRun is { IsCompleted: false })
             {
                 await Task.WhenAny(previousRun, Task.Delay(RunStopTimeout));
             }
 
-            var freshCts = new CancellationTokenSource();
-            CancellationTokenSource = freshCts;
-
-            ClearCurrentState();
-
-            if (previousRun is { IsCompleted: false })
+            lock (_stateLock)
             {
-                _runTask = RestartAfterPreviousAsync(previousRun, freshCts);
-            }
-            else
-            {
-                _runTask = RunBotLoopAsync();
+                var freshCts = new CancellationTokenSource();
+                if (previousRun is { IsCompleted: false })
+                {
+                    // Keep BotUser.CancellationTokenSource bound to the old cancelled token until the
+                    // previous run exits; RestartAfterPreviousAsync then exposes freshCts for the new loop.
+                    _pendingRestartCts = freshCts;
+                    _runTask = RestartAfterPreviousAsync(previousRun, freshCts);
+                }
+                else
+                {
+                    CancellationTokenSource = freshCts;
+                    ClearCurrentState();
+                    _runTask = RunBotLoopAsync();
+                }
             }
         }
         finally
@@ -348,24 +365,34 @@ public class TwitchUser : BotUser
     }
 
     /// <summary>
-    /// Cancels the current run and waits a bounded amount of time for it to finish.
+    /// Cancels the current run (and any pending deferred restart) and waits a bounded amount of time for it to finish.
     /// </summary>
     public async Task StopAsync()
     {
         await _lifecycleLock.WaitAsync();
         try
         {
-            CancelCurrentTokenSource();
+            Task? runTask;
+            lock (_stateLock)
+            {
+                CancelTokenSource(CancellationTokenSource);
+                var pending = _pendingRestartCts;
+                _pendingRestartCts = null;
+                CancelTokenSource(pending);
+                runTask = _runTask;
+            }
 
-            var runTask = _runTask;
             if (runTask is { IsCompleted: false })
             {
                 await Task.WhenAny(runTask, Task.Delay(RunStopTimeout));
             }
 
-            if (_runTask is null || _runTask.IsCompleted)
+            lock (_stateLock)
             {
-                Status = BotStatus.Idle;
+                if (_runTask is null || _runTask.IsCompleted)
+                {
+                    Status = BotStatus.Idle;
+                }
             }
         }
         finally
@@ -374,11 +401,16 @@ public class TwitchUser : BotUser
         }
     }
 
-    private void CancelCurrentTokenSource()
+    private static void CancelTokenSource(CancellationTokenSource? cts)
     {
+        if (cts is null)
+        {
+            return;
+        }
+
         try
         {
-            CancellationTokenSource?.Cancel();
+            cts.Cancel();
         }
         catch (ObjectDisposedException)
         {
@@ -420,19 +452,29 @@ public class TwitchUser : BotUser
     {
         try
         {
-            await previousRun;
+            await previousRun.ConfigureAwait(false);
         }
         catch
         {
             // The previous loop logs its own errors.
         }
 
-        if (freshCts.IsCancellationRequested || !ReferenceEquals(CancellationTokenSource, freshCts))
+        Task newRun;
+        lock (_stateLock)
         {
-            return;
+            if (freshCts.IsCancellationRequested || !ReferenceEquals(_pendingRestartCts, freshCts))
+            {
+                return;
+            }
+
+            _pendingRestartCts = null;
+            CancellationTokenSource = freshCts;
+            ClearCurrentState();
+            newRun = RunBotLoopAsync();
+            _runTask = newRun;
         }
 
-        await RunBotLoopAsync();
+        await newRun.ConfigureAwait(false);
     }
 
     public async Task<InventoryRefreshResult> RefreshInventoryAsync(bool claimRewards = false)

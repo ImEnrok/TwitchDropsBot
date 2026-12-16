@@ -534,11 +534,21 @@ public class TwitchGqlRepository : BotRepository<TwitchUser>
 
         var resp = await DoGQLRequestAsync(query);
 
-        RewardCampaignCode? rewardCampaignCode = resp?.Data?.CurrentUser?.Inventory?.RewardValue;
+        return ValidateRewardCode(resp?.Data?.CurrentUser?.Inventory?.RewardValue);
+    }
+
+    public static RewardCampaignCode ValidateRewardCode(RewardCampaignCode? rewardCampaignCode)
+    {
         if (rewardCampaignCode is null)
         {
             throw new TwitchGraphQlException("RewardCodeModal",
                 new[] { "Reward code was missing from the response." });
+        }
+
+        if (string.IsNullOrWhiteSpace(rewardCampaignCode.Value))
+        {
+            throw new TwitchGraphQlException("RewardCodeModal",
+                new[] { "Reward code was empty in the response." });
         }
 
         return rewardCampaignCode;

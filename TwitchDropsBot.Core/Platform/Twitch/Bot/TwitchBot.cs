@@ -2071,6 +2071,13 @@ public class TwitchBot : BaseBot<TwitchUser>
             try
             {
                 var rewardCampaignCode = await BotUser.TwitchRepository.RewardCodeModal(campaign.Id, rewardId);
+                var rewardCode = rewardCampaignCode?.Value;
+                if (string.IsNullOrWhiteSpace(rewardCode))
+                {
+                    throw new TwitchGraphQlException("RewardCodeModal",
+                        new[] { "Reward code was empty in the response." });
+                }
+
                 Logger.LogInformation("Code rewarded for {ItemName}", item.Name);
 
                 var gameName = campaign.Game?.DisplayName ?? campaign.Game?.Name ?? "Unknown Game";
@@ -2086,13 +2093,21 @@ public class TwitchBot : BaseBot<TwitchUser>
                     CampaignName = campaignName,
                     ItemName = itemName,
                     DropInstanceId = null,
-                    Code = rewardCampaignCode.Value,
+                    Code = rewardCode,
                     Source = "reward_code",
                     ImageUrl = itemImage
                 });
-                await NotificationService.SendClaimNotification(BotUser, gameName, campaignName, itemName, itemImage, uniqueKey, rewardCampaignCode.Value);
+                await NotificationService.SendClaimNotification(BotUser, gameName, campaignName, itemName, itemImage, uniqueKey, rewardCode);
             }
             catch (OperationCanceledException) when (RunCancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (TwitchAuthExpiredException)
+            {
+                throw;
+            }
+            catch (TwitchTransientException)
             {
                 throw;
             }

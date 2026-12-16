@@ -44,11 +44,7 @@ public class Kick
                 Enabled = true
             };
 
-            manager.Update(settings =>
-            {
-                settings.KickSettings.KickUsers.RemoveAll(x => x.Id == userConfig.Id);
-                settings.KickSettings.KickUsers.Add(userConfig);
-            });
+            manager.Update(settings => KickAccountSettingsEditor.Upsert(settings, userConfig));
 
             logger.LogInformation("Kick account {Login} added successfully.", username);
             return true;

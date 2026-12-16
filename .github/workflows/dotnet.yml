@@ -106,7 +106,12 @@ jobs:
               echo "::error::Unsupported release tag '${raw_tag}'. Use a numeric version tag such as 1.3.0, v1.3.0, c1.3.0 or release-1.3.0."
               exit 1
             fi
-            is_prerelease="false"
+            core_version="${version%%+*}"
+            if [[ "${core_version}" == *-* ]]; then
+              is_prerelease="true"
+            else
+              is_prerelease="false"
+            fi
           else
             short_sha="$(git rev-parse --short HEAD)"
             tag="dev-${short_sha}"
@@ -222,8 +227,30 @@ jobs:
         shell: bash
         run: |
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
-            tag="${GITHUB_REF_NAME}"
-            prerelease="false"
+            raw_tag="${GITHUB_REF_NAME}"
+            tag="${raw_tag}"
+            version="${raw_tag}"
+            # Strip the same tag prefixes accepted by the shared update checker.
+            while true; do
+              lower="$(printf '%s' "${version}" | tr '[:upper:]' '[:lower:]')"
+              case "${lower}" in
+                release-*)
+                  version="${version:8}"
+                  ;;
+                v[0-9]*|c[0-9]*)
+                  version="${version:1}"
+                  ;;
+                *)
+                  break
+                  ;;
+              esac
+            done
+            core_version="${version%%+*}"
+            if [[ "${core_version}" == *-* ]]; then
+              prerelease="true"
+            else
+              prerelease="false"
+            fi
             release_name="${tag}"
           else
             tag="dev-$(git rev-parse --short HEAD)"

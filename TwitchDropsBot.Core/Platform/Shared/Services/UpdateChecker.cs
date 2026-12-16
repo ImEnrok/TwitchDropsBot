@@ -258,6 +258,11 @@ public sealed class GitHubUpdateChecker
 
         var tag = release.TagName ?? string.Empty;
         var parsedOk = UpdateVersion.TryParse(tag, out var latest);
+        // Defense in depth: even if a prerelease tag was published without GitHub's prerelease flag,
+        // never offer it as a stable update.
+        if (parsedOk && latest.IsPrerelease)
+            return null;
+
         var latestVersion = parsedOk ? latest.NumericVersion : new Version(0, 0, 0, 0);
         var current = UpdateVersion.FromVersion(currentVersion);
         var isNewer = parsedOk && UpdateVersion.Compare(latest, current) > 0;

@@ -35,6 +35,12 @@ namespace TwitchDropsBot.WinForms
 
         private readonly TwitchUser twitchUser;
         private readonly int _uiThreadId = Environment.CurrentManagedThreadId;
+        private readonly SynchronizationContext? _uiSynchronizationContext;
+        private readonly object _inventoryUiStateLock = new object();
+        private int _inventoryBusyState;
+        private string? _pendingInventoryStatusKey;
+        private bool _pendingInventoryStatusIsError;
+        private object[] _pendingInventoryStatusArgs = Array.Empty<object>();
         public TabPage TabPage => currentTabPage;
         public TwitchUser User => twitchUser;
         private readonly object imageListLock = new object();
@@ -90,6 +96,7 @@ namespace TwitchDropsBot.WinForms
 
         public TwitchUserTab(TwitchUser twitchUser)
         {
+            _uiSynchronizationContext = SynchronizationContext.Current;
             InitializeComponent();
             ApplyLocalization();
 
@@ -735,41 +742,66 @@ namespace TwitchDropsBot.WinForms
             RenderInventoryFromCache(updateStatusTimestamp: true);
         }
 
+        private Control? FindUiMarshalAnchor()
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                return null;
+            }
+
+            Control?[] candidates = { labelGame, inventoryTreeView, inventoryStatusLabel, currentTabPage };
+            foreach (var candidate in candidates)
+            {
+                if (candidate != null &&
+                    !candidate.IsDisposed &&
+                    !candidate.Disposing &&
+                    candidate.IsHandleCreated)
+                {
+                    return candidate;
+                }
+            }
+
+            // Tabs that were never selected may not have child handles yet; the owner form
+            // (or tab control) still provides a valid UI marshaling anchor.
+            var parent = currentTabPage?.Parent;
+            while (parent != null)
+            {
+                if (!parent.IsDisposed && !parent.Disposing && parent.IsHandleCreated)
+                {
+                    return parent;
+                }
+
+                parent = parent.Parent;
+            }
+
+            return null;
+        }
+
         private bool RunOnUiThreadSafe(Action action)
         {
-            // Use a control that is actually hosted in the tab page as the marshalling anchor:
-            // the TwitchUserTab UserControl itself is never added to a parent form.
-            var anchor = labelGame;
-            if (Volatile.Read(ref _disposed) != 0 ||
-                anchor == null ||
-                anchor.IsDisposed ||
-                anchor.Disposing)
+            if (Volatile.Read(ref _disposed) != 0 || IsDisposedOrDisposing())
             {
                 return false;
             }
 
-            try
+            if (Environment.CurrentManagedThreadId == _uiThreadId)
             {
-                if (!anchor.IsHandleCreated)
+                try
                 {
-                    if (Environment.CurrentManagedThreadId != _uiThreadId)
-                    {
-                        return false;
-                    }
-
-                    try
-                    {
-                        action();
-                        return true;
-                    }
-                    catch (Exception ex)
-                    {
-                        TryAppendLog($"UI update failed: {ex.Message}");
-                        return false;
-                    }
+                    action();
+                    return true;
                 }
+                catch (Exception ex)
+                {
+                    TryAppendLog($"UI update failed: {ex.Message}");
+                    return false;
+                }
+            }
 
-                if (anchor.InvokeRequired)
+            var anchor = FindUiMarshalAnchor();
+            if (anchor != null)
+            {
+                try
                 {
                     anchor.BeginInvoke(new Action(() =>
                     {
@@ -787,111 +819,155 @@ namespace TwitchDropsBot.WinForms
                             TryAppendLog($"UI update failed: {ex.Message}");
                         }
                     }));
+                    return true;
                 }
-                else
+                catch (ObjectDisposedException)
                 {
-                    try
-                    {
-                        action();
-                    }
-                    catch (Exception ex)
-                    {
-                        TryAppendLog($"UI update failed: {ex.Message}");
-                        return false;
-                    }
                 }
+                catch (InvalidOperationException)
+                {
+                }
+                catch (InvalidAsynchronousStateException)
+                {
+                }
+            }
 
-                return true;
-            }
-            catch (ObjectDisposedException)
+            var context = _uiSynchronizationContext;
+            if (context != null)
             {
-                return false;
+                try
+                {
+                    context.Post(_ =>
+                    {
+                        if (Volatile.Read(ref _disposed) != 0)
+                        {
+                            return;
+                        }
+
+                        try
+                        {
+                            action();
+                        }
+                        catch (Exception ex)
+                        {
+                            TryAppendLog($"UI update failed: {ex.Message}");
+                        }
+                    }, null);
+                    return true;
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+                catch (InvalidOperationException)
+                {
+                }
+                catch (InvalidAsynchronousStateException)
+                {
+                }
             }
-            catch (InvalidOperationException)
-            {
-                return false;
-            }
-            catch (InvalidAsynchronousStateException)
-            {
-                return false;
-            }
+
+            return false;
         }
 
         private Task<bool> RunOnUiThreadBoolAsync(Func<bool> func)
         {
-            var anchor = labelGame;
-            if (Volatile.Read(ref _disposed) != 0 ||
-                anchor == null ||
-                anchor.IsDisposed ||
-                anchor.Disposing)
+            if (Volatile.Read(ref _disposed) != 0 || IsDisposedOrDisposing())
             {
                 return Task.FromResult(false);
             }
 
-            try
+            if (Environment.CurrentManagedThreadId == _uiThreadId)
             {
-                if (!anchor.IsHandleCreated)
+                try
                 {
-                    if (Environment.CurrentManagedThreadId != _uiThreadId)
-                    {
-                        return Task.FromResult(false);
-                    }
-
-                    try
-                    {
-                        return Task.FromResult(func());
-                    }
-                    catch (Exception ex)
-                    {
-                        return Task.FromException<bool>(ex);
-                    }
+                    return Task.FromResult(func());
                 }
-
-                if (!anchor.InvokeRequired)
+                catch (Exception ex)
                 {
-                    try
-                    {
-                        return Task.FromResult(func());
-                    }
-                    catch (Exception ex)
-                    {
-                        return Task.FromException<bool>(ex);
-                    }
+                    return Task.FromException<bool>(ex);
                 }
+            }
 
+            var anchor = FindUiMarshalAnchor();
+            if (anchor != null)
+            {
+                try
+                {
+                    var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    anchor.BeginInvoke(new Action(() =>
+                    {
+                        try
+                        {
+                            if (Volatile.Read(ref _disposed) != 0 || anchor.IsDisposed || anchor.Disposing)
+                            {
+                                tcs.TrySetResult(false);
+                                return;
+                            }
+
+                            tcs.TrySetResult(func());
+                        }
+                        catch (Exception ex)
+                        {
+                            tcs.TrySetException(ex);
+                        }
+                    }));
+
+                    return tcs.Task;
+                }
+                catch (ObjectDisposedException)
+                {
+                    return Task.FromResult(false);
+                }
+                catch (InvalidOperationException)
+                {
+                    return Task.FromResult(false);
+                }
+                catch (InvalidAsynchronousStateException)
+                {
+                    return Task.FromResult(false);
+                }
+            }
+
+            var context = _uiSynchronizationContext;
+            if (context != null)
+            {
                 var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-                anchor.BeginInvoke(new Action(() =>
+                try
                 {
-                    try
+                    context.Post(_ =>
                     {
-                        if (Volatile.Read(ref _disposed) != 0 || anchor.IsDisposed || anchor.Disposing)
+                        if (Volatile.Read(ref _disposed) != 0)
                         {
                             tcs.TrySetResult(false);
                             return;
                         }
 
-                        tcs.TrySetResult(func());
-                    }
-                    catch (Exception ex)
-                    {
-                        tcs.TrySetException(ex);
-                    }
-                }));
+                        try
+                        {
+                            tcs.TrySetResult(func());
+                        }
+                        catch (Exception ex)
+                        {
+                            tcs.TrySetException(ex);
+                        }
+                    }, null);
+                    return tcs.Task;
+                }
+                catch (ObjectDisposedException)
+                {
+                    return Task.FromResult(false);
+                }
+                catch (InvalidOperationException)
+                {
+                    return Task.FromResult(false);
+                }
+                catch (InvalidAsynchronousStateException)
+                {
+                    return Task.FromResult(false);
+                }
+            }
 
-                return tcs.Task;
-            }
-            catch (ObjectDisposedException)
-            {
-                return Task.FromResult(false);
-            }
-            catch (InvalidOperationException)
-            {
-                return Task.FromResult(false);
-            }
-            catch (InvalidAsynchronousStateException)
-            {
-                return Task.FromResult(false);
-            }
+            return Task.FromResult(false);
         }
 
         public Task UpdateUI(BotStatus status)
@@ -1498,6 +1574,7 @@ namespace TwitchDropsBot.WinForms
         {
             try
             {
+                ApplyPendingInventoryUiStateOnUi();
                 LoadVisibleInventoryIfNeeded();
             }
             catch (Exception ex)
@@ -1534,6 +1611,7 @@ namespace TwitchDropsBot.WinForms
 
                 FlushPendingLogs();
                 RefreshStatusDisplayOnUi();
+                ApplyPendingInventoryUiStateOnUi();
                 LoadVisibleInventoryIfNeeded();
             }
             catch (Exception ex)
@@ -1756,11 +1834,19 @@ namespace TwitchDropsBot.WinForms
 
             try
             {
-                await RunOnUiThreadBoolAsync(() =>
+                Volatile.Write(ref _inventoryBusyState, 1);
+                RecordPendingInventoryStatus("tab.inventory.refreshing", false);
+                try
                 {
-                    SetInventoryBusyOnUi(true);
-                    return true;
-                }).ConfigureAwait(false);
+                    await RunOnUiThreadBoolAsync(() =>
+                    {
+                        ApplyPendingInventoryUiStateOnUi();
+                        return true;
+                    }).ConfigureAwait(false);
+                }
+                catch
+                {
+                }
 
                 var namesUpdated = false;
                 try
@@ -1795,6 +1881,12 @@ namespace TwitchDropsBot.WinForms
 
                 var failed = failure;
                 var updatedNames = namesUpdated;
+                var failedResult = failed != null;
+                var statusKey = failedResult ? "tab.inventory.refreshFailed" : "tab.inventory.updated";
+                var statusArg = failedResult
+                    ? (object)ShortenText(failed!, 120)
+                    : DateTime.Now.ToString("HH:mm");
+                RecordPendingInventoryStatus(statusKey, failedResult, statusArg);
                 try
                 {
                     await RunOnUiThreadBoolAsync(() =>
@@ -1806,16 +1898,11 @@ namespace TwitchDropsBot.WinForms
 
                         try
                         {
-                            var failedResult = failed != null;
-                            var statusKey = failedResult ? "tab.inventory.refreshFailed" : "tab.inventory.updated";
-                            var statusArg = failedResult
-                                ? (object)ShortenText(failed, 120)
-                                : DateTime.Now.ToString("HH:mm");
-
                             if (!IsInventoryTabVisible())
                             {
                                 _inventoryDirty = true;
                                 SetInventoryStatusLocalizedOnUi(statusKey, failedResult, statusArg);
+                                ClearPendingInventoryStatus();
                                 return true;
                             }
 
@@ -1829,6 +1916,7 @@ namespace TwitchDropsBot.WinForms
                                 RenderInventoryFromCache(updateStatusTimestamp: false);
                                 if (_inventoryStatusIsError)
                                 {
+                                    ClearPendingInventoryStatus();
                                     return true;
                                 }
                             }
@@ -1839,11 +1927,13 @@ namespace TwitchDropsBot.WinForms
                             }
 
                             SetInventoryStatusLocalizedOnUi(statusKey, failedResult, statusArg);
+                            ClearPendingInventoryStatus();
                         }
                         catch (Exception ex)
                         {
                             TryAppendLog($"Inventory display failed: {ex.Message}");
                             SetInventoryStatusLocalizedOnUi("tab.inventory.refreshFailed", true, ShortenText(ex.Message, 120));
+                            ClearPendingInventoryStatus();
                         }
 
                         return true;
@@ -1860,11 +1950,12 @@ namespace TwitchDropsBot.WinForms
             }
             finally
             {
+                Volatile.Write(ref _inventoryBusyState, 0);
                 try
                 {
                     await RunOnUiThreadBoolAsync(() =>
                     {
-                        SetInventoryBusyOnUi(false);
+                        ApplyPendingInventoryUiStateOnUi();
                         return true;
                     }).ConfigureAwait(false);
                 }
@@ -1935,7 +2026,26 @@ namespace TwitchDropsBot.WinForms
             }
         }
 
-        private void SetInventoryBusyOnUi(bool busy)
+        private void RecordPendingInventoryStatus(string key, bool isError, params object[] args)
+        {
+            lock (_inventoryUiStateLock)
+            {
+                _pendingInventoryStatusKey = key;
+                _pendingInventoryStatusIsError = isError;
+                _pendingInventoryStatusArgs = args ?? Array.Empty<object>();
+            }
+        }
+
+        private void ClearPendingInventoryStatus()
+        {
+            lock (_inventoryUiStateLock)
+            {
+                _pendingInventoryStatusKey = null;
+                _pendingInventoryStatusArgs = Array.Empty<object>();
+            }
+        }
+
+        private void ApplyPendingInventoryUiStateOnUi()
         {
             if (IsDisposedOrDisposing())
             {
@@ -1945,12 +2055,24 @@ namespace TwitchDropsBot.WinForms
             var button = inventoryRefreshButton;
             if (button != null && !button.IsDisposed && !button.Disposing)
             {
-                button.Enabled = !busy;
+                button.Enabled = Volatile.Read(ref _inventoryBusyState) == 0;
             }
 
-            if (busy)
+            string? key;
+            bool isError;
+            object[] args;
+            lock (_inventoryUiStateLock)
             {
-                SetInventoryStatusLocalizedOnUi("tab.inventory.refreshing", false);
+                key = _pendingInventoryStatusKey;
+                isError = _pendingInventoryStatusIsError;
+                args = _pendingInventoryStatusArgs;
+                _pendingInventoryStatusKey = null;
+                _pendingInventoryStatusArgs = Array.Empty<object>();
+            }
+
+            if (key != null)
+            {
+                SetInventoryStatusLocalizedOnUi(key, isError, args);
             }
         }
 

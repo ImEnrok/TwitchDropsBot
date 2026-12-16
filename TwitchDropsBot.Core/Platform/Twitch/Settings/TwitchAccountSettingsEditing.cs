@@ -8,35 +8,14 @@ namespace TwitchDropsBot.Core.Platform.Twitch.Settings;
 public static class TwitchAccountSettingsEditor
 {
     public static bool Matches(string? id, string? login, string? otherId, string? otherLogin)
-    {
-        var firstId = id?.Trim();
-        var secondId = otherId?.Trim();
-        if (!string.IsNullOrEmpty(firstId) && !string.IsNullOrEmpty(secondId))
-            return string.Equals(firstId, secondId, StringComparison.OrdinalIgnoreCase);
-
-        var firstLogin = login?.Trim();
-        var secondLogin = otherLogin?.Trim();
-        return !string.IsNullOrEmpty(firstLogin) &&
-               string.Equals(firstLogin, secondLogin, StringComparison.OrdinalIgnoreCase);
-    }
+        => AccountSettingsEditorHelpers.Matches(id, login, otherId, otherLogin);
 
     public static TwitchUserSettings? Find(BotSettings? settings, string? id, string? login)
-    {
-        var users = settings?.TwitchSettings?.TwitchUsers;
-        if (users == null)
-            return null;
-
-        foreach (var user in users)
-        {
-            if (user != null && Matches(user.Id, user.Login, id, login))
-                return user;
-        }
-
-        return null;
-    }
+        => AccountSettingsEditorHelpers.Find(settings?.TwitchSettings?.TwitchUsers, id, login);
 
     /// <summary>
-    /// Removes an existing account with the same id (or login when ids are missing) and appends the replacement.
+    /// Finds an existing account by id (falling back to login for legacy entries without ids), preserves its
+    /// preferences and enabled flag, then replaces the stored entry with the authenticated account.
     /// </summary>
     public static void Upsert(BotSettings settings, TwitchUserSettings user)
     {
@@ -47,6 +26,10 @@ public static class TwitchAccountSettingsEditor
         settings.TwitchSettings.TwitchUsers ??= new List<TwitchUserSettings>();
 
         var users = settings.TwitchSettings.TwitchUsers;
+        var existingMatch = AccountSettingsEditorHelpers.Find(users, user.Id, user.Login);
+        if (existingMatch != null)
+            AccountSettingsEditorHelpers.PreserveExistingDefaults(existingMatch, user);
+
         users.RemoveAll(existing => existing != null && Matches(existing.Id, existing.Login, user.Id, user.Login));
 
         user.FavouriteGames ??= new List<string>();

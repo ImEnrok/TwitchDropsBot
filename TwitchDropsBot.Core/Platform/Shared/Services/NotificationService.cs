@@ -370,7 +370,9 @@ public class NotificationService
 
         var (color, platformName) = GetPlatformData(user);
         var normalizedImage = NormalizeImageUrl(itemImage, platformName);
-        var condensedNotifications = settings.CondensedNotifications;
+        var isCodeReward = code != null;
+        // Reward codes are always delivered, even in condensed mode, because the user must receive the code.
+        var useCondensedNotifications = settings.CondensedNotifications && !isCodeReward;
 
         await _discordGate.WaitAsync();
         try
@@ -394,7 +396,8 @@ public class NotificationService
                 // If condensed notifications is true, we ONLY want to update the progress list later.
                 // We DO NOT send a new claim message.
                 // If it's the last drop, we modify the progress list to be the claim embed (since the campaign is finished).
-                if (condensedNotifications)
+                // Code rewards bypass condensed mode so the normal claim embed (with the code) is always delivered.
+                if (useCondensedNotifications)
                 {
                     if (isLastDrop && _progressMessages.TryGetValue(uniqueKey, out var prevMsgId))
                     {
@@ -481,7 +484,8 @@ public class NotificationService
 
         // Condensed mode only reports the final drop of a campaign; intermediate claims stay
         // Discord-progress-only and do not fan out to external channels or local tray events.
-        if (condensedNotifications && !isLastDrop)
+        // Code rewards are always notifiable and bypass this suppression.
+        if (useCondensedNotifications && !isLastDrop)
         {
             return;
         }

@@ -27,18 +27,38 @@ public sealed class BrowserService
     {
         if (_isInitialized) return;
         
-        var browserFetcher = new BrowserFetcher();
-        var installed = browserFetcher.GetInstalledBrowsers();
-        if (!installed.Any())
+        string? executablePath = null;
+        var configuredExecutablePath = Environment.GetEnvironmentVariable("PUPPETEER_EXECUTABLE_PATH");
+        if (!string.IsNullOrWhiteSpace(configuredExecutablePath))
         {
-            _logger.LogWarning("Can't find any installed browsers. Downloading latest headless chrome...");
-            await browserFetcher.DownloadAsync();
-            _logger.LogWarning("Downloaded latest headless chrome.");
+            var trimmedPath = configuredExecutablePath.Trim();
+            if (File.Exists(trimmedPath))
+            {
+                executablePath = trimmedPath;
+                _logger.LogInformation("[BROWSER SERVICE] Using browser executable from PUPPETEER_EXECUTABLE_PATH: {Path}", trimmedPath);
+            }
+            else
+            {
+                _logger.LogWarning("PUPPETEER_EXECUTABLE_PATH is set to '{Path}', but the file does not exist. Falling back to browser fetcher.", trimmedPath);
+            }
         }
-        
+
+        if (executablePath is null)
+        {
+            var browserFetcher = new BrowserFetcher();
+            var installed = browserFetcher.GetInstalledBrowsers();
+            if (!installed.Any())
+            {
+                _logger.LogWarning("Can't find any installed browsers. Downloading latest headless chrome...");
+                await browserFetcher.DownloadAsync();
+                _logger.LogWarning("Downloaded latest headless chrome.");
+            }
+        }
+
         var launchOptions = new LaunchOptions
         {
             Headless = _botSettings.CurrentValue.WatchBrowserHeadless,
+            ExecutablePath = executablePath,
             Args =
             [
                 "--mute-audio",

@@ -143,7 +143,7 @@ namespace TwitchDropsBot.WinForms
             // buttonAdd
             // 
             buttonAdd.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
-            buttonAdd.Location = new Point(118, 237);
+            buttonAdd.Location = new Point(118, 266);
             buttonAdd.Name = "buttonAdd";
             buttonAdd.Size = new Size(75, 23);
             buttonAdd.TabIndex = 10;
@@ -154,7 +154,7 @@ namespace TwitchDropsBot.WinForms
             // textBoxNameOfGame
             // 
             textBoxNameOfGame.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
-            textBoxNameOfGame.Location = new Point(6, 237);
+            textBoxNameOfGame.Location = new Point(6, 266);
             textBoxNameOfGame.Name = "textBoxNameOfGame";
             textBoxNameOfGame.Size = new Size(106, 23);
             textBoxNameOfGame.TabIndex = 9;
@@ -164,9 +164,9 @@ namespace TwitchDropsBot.WinForms
             FavGameListBox.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
             FavGameListBox.FormattingEnabled = true;
             FavGameListBox.ItemHeight = 15;
-            FavGameListBox.Location = new Point(6, 266);
+            FavGameListBox.Location = new Point(6, 296);
             FavGameListBox.Name = "FavGameListBox";
-            FavGameListBox.Size = new Size(189, 169);
+            FavGameListBox.Size = new Size(189, 130);
             FavGameListBox.TabIndex = 8;
             // 
             // buttonDelete

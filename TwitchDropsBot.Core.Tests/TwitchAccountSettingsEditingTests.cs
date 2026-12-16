@@ -63,6 +63,95 @@ public class TwitchAccountSettingsEditingTests
     }
 
     [Fact]
+    public void Upsert_ExistingIdReplacementDefaults_PreservesPreferencesAndEnabled()
+    {
+        var existing = User("1", "alice", enabled: false, secret: "old-secret");
+        existing.UniqueId = "old-unique";
+        existing.FavouriteGames = new List<string> { "Game A", "Game B" };
+        existing.AvoidGames = new List<string> { "Game C" };
+        existing.PreferredChannels = new List<string> { "channel1" };
+        existing.ManualChannel = "manual-channel";
+        var settings = CreateSettings(existing, User("2", "bob"));
+
+        var replacement = new TwitchUserSettings
+        {
+            Id = "1",
+            Login = "alice_renamed",
+            Enabled = true,
+            ClientSecret = "new-secret",
+            UniqueId = "new-unique",
+            FavouriteGames = new List<string>(),
+            AvoidGames = new List<string>(),
+            PreferredChannels = new List<string>(),
+            ManualChannel = ""
+        };
+
+        TwitchAccountSettingsEditor.Upsert(settings, replacement);
+
+        Assert.Equal(2, settings.TwitchSettings.TwitchUsers.Count);
+        var stored = Assert.Single(settings.TwitchSettings.TwitchUsers, u => u.Id == "1");
+        Assert.Same(replacement, stored);
+        Assert.Equal("alice_renamed", stored.Login);
+        Assert.Equal("new-secret", stored.ClientSecret);
+        Assert.Equal("new-unique", stored.UniqueId);
+        Assert.False(stored.Enabled);
+        Assert.Equal(new[] { "Game A", "Game B" }, stored.FavouriteGames);
+        Assert.Equal(new[] { "Game C" }, stored.AvoidGames);
+        Assert.Equal(new[] { "channel1" }, stored.PreferredChannels);
+        Assert.Equal("manual-channel", stored.ManualChannel);
+    }
+
+    [Fact]
+    public void Upsert_LoginOnlyLegacyMatch_PreservesPreferencesAndEnabled()
+    {
+        var legacy = User("", "Alice", enabled: false, secret: "old");
+        legacy.FavouriteGames = new List<string> { "Legacy Game" };
+        legacy.PreferredChannels = new List<string> { "legacy-channel" };
+        legacy.ManualChannel = "legacy-manual";
+        var settings = CreateSettings(legacy);
+
+        var replacement = new TwitchUserSettings
+        {
+            Id = "12345",
+            Login = "alice",
+            Enabled = true,
+            ClientSecret = "new",
+            UniqueId = "new-unique"
+        };
+
+        TwitchAccountSettingsEditor.Upsert(settings, replacement);
+
+        var stored = Assert.Single(settings.TwitchSettings.TwitchUsers);
+        Assert.Same(replacement, stored);
+        Assert.Equal("12345", stored.Id);
+        Assert.Equal("alice", stored.Login);
+        Assert.Equal("new", stored.ClientSecret);
+        Assert.False(stored.Enabled);
+        Assert.Equal(new[] { "Legacy Game" }, stored.FavouriteGames);
+        Assert.Equal(new[] { "legacy-channel" }, stored.PreferredChannels);
+        Assert.Equal("legacy-manual", stored.ManualChannel);
+    }
+
+    [Fact]
+    public void Upsert_ExplicitReplacementPreferences_AreKept()
+    {
+        var existing = User("1", "alice");
+        existing.FavouriteGames = new List<string> { "Old Game" };
+        existing.ManualChannel = "old-channel";
+        var settings = CreateSettings(existing);
+
+        var replacement = User("1", "alice");
+        replacement.FavouriteGames = new List<string> { "New Game" };
+        replacement.ManualChannel = "new-channel";
+
+        TwitchAccountSettingsEditor.Upsert(settings, replacement);
+
+        var stored = Assert.Single(settings.TwitchSettings.TwitchUsers);
+        Assert.Equal(new[] { "New Game" }, stored.FavouriteGames);
+        Assert.Equal("new-channel", stored.ManualChannel);
+    }
+
+    [Fact]
     public void Upsert_NullTwitchSettings_CreatesContainers()
     {
         var settings = new BotSettings { TwitchSettings = null! };

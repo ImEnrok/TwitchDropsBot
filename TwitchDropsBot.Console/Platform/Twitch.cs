@@ -69,12 +69,8 @@ public class Twitch
                 return false;
             }
 
-            // Save the user into config.json
-            manager.Update(settings =>
-            {
-                settings.TwitchSettings.TwitchUsers.RemoveAll(x => x.Id == user.Id);
-                settings.TwitchSettings.TwitchUsers.Add(user);
-            });
+            // Save the user into config.json without wiping per-account preferences.
+            manager.Update(settings => TwitchAccountSettingsEditor.Upsert(settings, user));
 
             logger.LogInformation("Twitch account {Login} added successfully.", user.Login);
             return true;

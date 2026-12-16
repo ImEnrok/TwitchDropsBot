@@ -820,12 +820,20 @@ namespace TwitchDropsBot.WinForms
 
                 if (!string.IsNullOrEmpty(plan.ChecksumWarning))
                 {
-                    MessageBox.Show(
+                    var proceed = MessageBox.Show(
                         this,
                         L("settings.update.checksumWarning"),
                         L("settings.update.checksumWarningTitle"),
-                        MessageBoxButtons.OK,
-                        MessageBoxIcon.Warning);
+                        MessageBoxButtons.YesNo,
+                        MessageBoxIcon.Warning,
+                        MessageBoxDefaultButton.Button2);
+                    if (proceed != DialogResult.Yes)
+                    {
+                        _updateService.DiscardPreparedUpdate(plan);
+                        _logger?.LogInformation("Update {Tag} cancelled because the release has no checksum.", info.Tag);
+                        _updateStatusLabel.Text = L("settings.update.cancelled");
+                        return;
+                    }
                 }
 
                 _updateStatusLabel.Text = L("settings.update.starting");

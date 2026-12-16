@@ -114,11 +114,10 @@ namespace TwitchDropsBot.GTK
                 CheckCancellation();
 
                 var newConfig = _manager.Read();
-                
-                // Save the user into config.json
-                newConfig.TwitchSettings.TwitchUsers.RemoveAll(x => x.Id == user.Id);
-                newConfig.TwitchSettings.TwitchUsers.Add(user);
-                
+
+                // Save the user into config.json without wiping per-account preferences.
+                TwitchAccountSettingsEditor.Upsert(newConfig, user);
+
                 _manager.Save(newConfig);
 
                 Application.Invoke(delegate

@@ -14,16 +14,90 @@ permissions:
 
 # This workflow only publishes the container image.
 # GitHub Releases are created exclusively by the release workflow (dotnet.yml).
+# Serialize publishes so two refs cannot race while updating the :latest tag.
 concurrency:
-  group: publish-ghcr-${{ github.ref }}
+  group: publish-ghcr
   cancel-in-progress: false
 
 env:
   IMAGE_NAME: ghcr.io/imenrok/twitchdropsbot
 
 jobs:
+  validate:
+    name: Validate and test
+    runs-on: ubuntu-latest
+    outputs:
+      stable: ${{ steps.tag.outputs.stable }}
+      latest: ${{ steps.tag.outputs.latest }}
+      version: ${{ steps.tag.outputs.version }}
+      major_minor: ${{ steps.tag.outputs.major_minor }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve image tags
+        id: tag
+        shell: bash
+        run: |
+          stable="false"
+          latest="false"
+          version=""
+          major_minor=""
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            raw_tag="${GITHUB_REF_NAME}"
+            stripped="${raw_tag}"
+            while true; do
+              lower="$(printf '%s' "${stripped}" | tr '[:upper:]' '[:lower:]')"
+              case "${lower}" in
+                release-*)
+                  stripped="${stripped:8}"
+                  ;;
+                v[0-9]*|c[0-9]*)
+                  stripped="${stripped:1}"
+                  ;;
+                *)
+                  break
+                  ;;
+              esac
+            done
+            if [[ ! "${stripped}" =~ ^[0-9]+\.[0-9]+(\.[0-9]+){0,2}(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::Unsupported image tag '${raw_tag}'. Use a numeric version tag such as 1.3.0, v1.3.0, c1.3.0 or release-1.3.0."
+              exit 1
+            fi
+            core_version="${stripped%%+*}"
+            version="${core_version}"
+            if [[ "${core_version}" == *-* ]]; then
+              stable="false"
+            else
+              stable="true"
+              latest="true"
+              major_minor="$(printf '%s' "${core_version}" | cut -d. -f1,2)"
+            fi
+          elif [ "${GITHUB_REF}" = "refs/heads/master" ]; then
+            stable="true"
+            latest="true"
+          fi
+          echo "stable=${stable}" >> "$GITHUB_OUTPUT"
+          echo "latest=${latest}" >> "$GITHUB_OUTPUT"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "major_minor=${major_minor}" >> "$GITHUB_OUTPUT"
+          echo "Resolved image tags: stable=${stable}, latest=${latest}, version=${version}, major_minor=${major_minor}"
+
+      - name: Setup dotnet
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Restore tests
+        run: dotnet restore TwitchDropsBot.Core.Tests/TwitchDropsBot.Core.Tests.csproj
+
+      - name: Test Core
+        run: dotnet test TwitchDropsBot.Core.Tests/TwitchDropsBot.Core.Tests.csproj --no-restore --nologo -v minimal
+
   build-and-push:
     runs-on: ubuntu-latest
+    needs: validate
 
     steps:
       - name: Checkout repository
@@ -45,9 +119,9 @@ jobs:
         with:
           images: ${{ env.IMAGE_NAME }}
           tags: |
-            type=raw,value=latest,enable=${{ github.ref_type == 'tag' || github.ref == 'refs/heads/master' }}
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable=${{ needs.validate.outputs.latest == 'true' }}
+            type=raw,value=${{ needs.validate.outputs.version || 'none' }},enable=${{ needs.validate.outputs.version != '' }}
+            type=raw,value=${{ needs.validate.outputs.major_minor || 'none' }},enable=${{ needs.validate.outputs.stable == 'true' && needs.validate.outputs.major_minor != '' }}
             type=sha,format=short
 
       - name: Build and push Docker image

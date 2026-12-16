@@ -46,6 +46,7 @@ namespace TwitchDropsBot.WinForms
         private bool _notificationSubscribed;
         private bool _startupAborted;
         private bool _accountActionInProgress;
+        private int _startupUpdateCheckStarted;
         private int _restoredSelectedTabIndex = -1;
         private System.Windows.Forms.Timer? _statusTimer;
         private string? _transientStatusText;
@@ -166,6 +167,26 @@ namespace TwitchDropsBot.WinForms
             base.OnLoad(e);
             ApplyThemeFromSettings();
             ApplyLocalizationFromSettings();
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            if (_startupAborted)
+                return;
+
+            try
+            {
+                BeginInvoke(new Action(() =>
+                {
+                    if (IsDisposed || Disposing || _startupAborted || _exitRequested)
+                        return;
+                    StartStartupUpdateCheck();
+                }));
+            }
+            catch (InvalidOperationException)
+            {
+            }
         }
 
         /// <summary>
@@ -1274,6 +1295,12 @@ namespace TwitchDropsBot.WinForms
 
         private void StartStartupUpdateCheck()
         {
+            if (Interlocked.Exchange(ref _startupUpdateCheckStarted, 1) == 1)
+                return;
+
+            if (_startupAborted || _exitRequested)
+                return;
+
             bool checkEnabled;
             try
             {
