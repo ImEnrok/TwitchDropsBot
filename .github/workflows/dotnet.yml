@@ -171,26 +171,35 @@ jobs:
 
       - name: Bundle msquic native libs (Windows)
         if: matrix.target == 'win-x64'
-        shell: bash
+        shell: pwsh
         env:
           TAG: ${{ steps.tag.outputs.tag }}
         run: |
-          release_name="TwitchDropsBot-${{ matrix.name }}-${{ matrix.target }}-${TAG}"
-          curl -sSL "https://github.com/microsoft/msquic/releases/download/v2.4.10/msquic_windows_x64_Release_schannel.zip" \
-            -o /tmp/msquic-win.zip
-          unzip -o /tmp/msquic-win.zip -d /tmp/msquic-win/
-          cp /tmp/msquic-win/bin/msquic.dll "$release_name/" 2>/dev/null || echo "msquic.dll not found in zip"
-          ls -la "$release_name/msquic.dll" || true
+          $releaseName = "TwitchDropsBot-${{ matrix.name }}-${{ matrix.target }}-$env:TAG"
+          $zipPath = Join-Path $env:RUNNER_TEMP 'msquic-win.zip'
+          $extractPath = Join-Path $env:RUNNER_TEMP 'msquic-win'
+          Invoke-WebRequest -Uri 'https://github.com/microsoft/msquic/releases/download/v2.4.10/msquic_windows_x64_Release_schannel.zip' -OutFile $zipPath -UseBasicParsing
+          if (Test-Path $extractPath) { Remove-Item $extractPath -Recurse -Force }
+          Expand-Archive -Path $zipPath -DestinationPath $extractPath -Force
+          $dll = Get-ChildItem -Path $extractPath -Recurse -Filter 'msquic.dll' | Select-Object -First 1
+          if ($dll) {
+            Copy-Item $dll.FullName (Join-Path $releaseName 'msquic.dll') -Force
+            Get-Item (Join-Path $releaseName 'msquic.dll') | Select-Object FullName, Length
+          } else {
+            Write-Host 'msquic.dll not found in zip'
+          }
 
       - name: Package for Windows
         if: matrix.package == 'zip'
-        shell: bash
+        shell: pwsh
         env:
           TAG: ${{ steps.tag.outputs.tag }}
         run: |
-          release_name="TwitchDropsBot-${{ matrix.name }}-${{ matrix.target }}-${TAG}"
-          7z a -tzip "${release_name}.zip" "./${release_name}/*"
-          rm -r "$release_name"
+          $releaseName = "TwitchDropsBot-${{ matrix.name }}-${{ matrix.target }}-$env:TAG"
+          $archivePath = "$releaseName.zip"
+          if (Test-Path $archivePath) { Remove-Item $archivePath -Force }
+          Compress-Archive -Path (Join-Path $releaseName '*') -DestinationPath $archivePath -Force
+          Remove-Item $releaseName -Recurse -Force
 
       - name: Package for Unix
         if: matrix.package == 'tar.gz'
@@ -251,7 +260,7 @@ jobs:
             else
               prerelease="false"
             fi
-            release_name="${tag}"
+            release_name="TwitchDropsBot ${tag}"
           else
             tag="dev-$(git rev-parse --short HEAD)"
             prerelease="true"
