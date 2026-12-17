@@ -237,16 +237,19 @@ namespace TwitchDropsBot.WinForms
             bool manualPause = user.IsManuallyPaused(now) && status is not (BotStatus.Error or BotStatus.AuthRequired);
             if (manualPause)
                 status = BotStatus.Paused;
-            var campaign = user.CurrentCampaign;
+            // Only an active watch session (or a paused one) owns the campaign card context.
+            // While seeking, seeding, idle or in error, stale campaign data from a finished cycle must not be shown.
+            bool showCampaign = status is BotStatus.Watching or BotStatus.Paused;
+            var campaign = showCampaign ? user.CurrentCampaign : null;
             var game = campaign?.Game?.DisplayName ?? campaign?.Game?.Name ?? string.Empty;
-            var broadcaster = user.CurrentBroadcaster;
+            var broadcaster = showCampaign ? user.CurrentBroadcaster : null;
             var channel = broadcaster?.Login ?? broadcaster?.DisplayName ?? string.Empty;
-            int? current = user.CurrentMinutesWatched ?? user.CurrentDropCurrentSession?.CurrentMinutesWatched;
-            int? required = user.RequiredMinutesWatched ?? user.CurrentDropCurrentSession?.RequiredMinutesWatched;
+            int? current = showCampaign ? (user.CurrentMinutesWatched ?? user.CurrentDropCurrentSession?.CurrentMinutesWatched) : null;
+            int? required = showCampaign ? (user.RequiredMinutesWatched ?? user.CurrentDropCurrentSession?.RequiredMinutesWatched) : null;
             string? rewardImage = null;
             try
             {
-                var drop = user.CurrentTimeBasedDrop;
+                var drop = showCampaign ? user.CurrentTimeBasedDrop : null;
                 rewardImage = drop?.BenefitEdges?.FirstOrDefault()?.Benefit?.ImageAssetURL;
                 if (string.IsNullOrWhiteSpace(rewardImage) && user.Inventory?.DropCampaignsInProgress != null)
                 {
@@ -265,7 +268,7 @@ namespace TwitchDropsBot.WinForms
             {
             }
             string? gameImage = campaign?.Game?.BoxArtUrl;
-            if (string.IsNullOrWhiteSpace(gameImage))
+            if (string.IsNullOrWhiteSpace(gameImage) && showCampaign)
             {
                 try { gameImage = user.CurrentTimeBasedDrop?.GetGameImageUrl(144); } catch { }
             }
@@ -278,10 +281,11 @@ namespace TwitchDropsBot.WinForms
                 IdleReason = user.IdleReason,
                 StatusMessage = user.StatusMessage,
                 LastError = user.LastError,
+                RetryAtUtc = user.RetryAtUtc,
                 PausedUntilUtc = user.PausedUntilUtc,
                 GameName = game,
                 CampaignName = campaign?.Name ?? string.Empty,
-                RewardName = user.CurrentTimeBasedDrop?.Name ?? string.Empty,
+                RewardName = showCampaign ? user.CurrentTimeBasedDrop?.Name ?? string.Empty : string.Empty,
                 Channel = channel,
                 GameImageUrl = gameImage,
                 RewardImageUrl = rewardImage,

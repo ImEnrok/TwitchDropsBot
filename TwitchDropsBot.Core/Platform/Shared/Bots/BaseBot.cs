@@ -222,15 +222,16 @@ public abstract class BaseBot<TUser> where TUser : BotUser
                     waitingTime = TimeSpan.FromSeconds(BotSettings.CurrentValue.WaitingSeconds);
                     BotUser.LastError = ex.Message;
                     BotUser.LastErrorAt = DateTime.UtcNow;
-                    BotUser.StatusMessage = $"Error: {ex.Message}";
+                    var retryWait = BotErrorText.FormatRetryWait(waitingTime);
+                    BotUser.StatusMessage = $"Error: {ex.Message}. Retrying in {retryWait}.";
                     BotUser.RetryAtUtc = DateTime.UtcNow + waitingTime;
                     BotUser.IdleReason = BotIdleReason.Error;
                     BotUser.Status = BotStatus.Error;
-                    Logger.LogError(ex, ex.Message);
+                    Logger.LogError(ex, "{Message}. Retrying in {RetryWait}.", ex.Message, retryWait);
 
                     try
                     {
-                        await NotifyError("ERROR", ex.Message);
+                        await NotifyError("ERROR", $"{ex.Message}. Retrying in {retryWait}.");
                     }
                     catch (Exception notifyEx)
                     {

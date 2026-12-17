@@ -194,4 +194,44 @@ public class TwitchUserLifecycleTests
         Assert.Equal(new[] { nameof(TwitchUser.ProfileImageUrl), nameof(TwitchUser.ProfileImageUrl) }, changed);
         Assert.EndsWith("avatar2.png", user.ProfileImageUrl);
     }
+
+    [Fact]
+    public void Close_ClearsActiveCampaignAndProgressState()
+    {
+        var options = new TestOptionsMonitor(new BotSettings());
+        var logger = NullLogger.Instance;
+        var userSettings = new TwitchUserSettings
+        {
+            Id = "1",
+            Login = "alice",
+            ClientSecret = "secret",
+            UniqueId = "unique",
+            Enabled = true
+        };
+        var botFactory = new BotFactory(null!, options);
+        var user = new TwitchUser(
+            userSettings,
+            options,
+            logger,
+            new StubRepositoryFactory(),
+            new StubWatchManagerFactory(),
+            botFactory)
+        {
+            CurrentCampaign = new DropCampaign { Id = "campaign-1", Name = "Completed campaign" },
+            CurrentTimeBasedDrop = new TimeBasedDrop { Id = "drop-1", Name = "Completed drop" },
+            CurrentBroadcaster = new User { Id = "streamer-1", Login = "streamer" },
+            CurrentDropCurrentSession = new DropCurrentSession(),
+            CurrentMinutesWatched = 60,
+            RequiredMinutesWatched = 60
+        };
+
+        user.Close();
+
+        Assert.Null(user.CurrentCampaign);
+        Assert.Null(user.CurrentTimeBasedDrop);
+        Assert.Null(user.CurrentBroadcaster);
+        Assert.Null(user.CurrentDropCurrentSession);
+        Assert.Null(user.CurrentMinutesWatched);
+        Assert.Null(user.RequiredMinutesWatched);
+    }
 }

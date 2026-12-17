@@ -16,7 +16,7 @@ namespace TwitchDropsBot.WinForms
             public bool Collapsed;
             public bool IsReward;
             public InventoryViewItem? Item;
-            public InventoryViewSection Section;
+            public string SectionKey = string.Empty;
             public string Title = string.Empty;
             public string? Subtitle;
             public string? GameName;
@@ -183,12 +183,20 @@ namespace TwitchDropsBot.WinForms
             }
             bool forceExpanded = !string.IsNullOrWhiteSpace(_search);
 
-            foreach (var section in new[] { InventoryViewSection.InProgress, InventoryViewSection.Earned, InventoryViewSection.GameEvents })
+            var groups = new (string Key, string TitleKey, Func<InventoryViewItem, bool> Match)[]
             {
-                var sectionItems = items.Where(i => i.Section == section).ToList();
+                ("progress", "inv.section.progress", InventoryViewFilter.IsInProgress),
+                ("ready", "inv.section.ready", InventoryViewFilter.IsReadyToClaim),
+                ("earned", "inv.section.earned", InventoryViewFilter.IsEarnedOrClaimed),
+                ("events", "inv.section.events", i => i.Section == InventoryViewSection.GameEvents)
+            };
+
+            foreach (var group in groups)
+            {
+                var sectionItems = items.Where(group.Match).ToList();
                 if (sectionItems.Count == 0)
                     continue;
-                var sectionKey = "sec:" + section;
+                var sectionKey = "sec:" + group.Key;
                 bool sectionCollapsed = !forceExpanded && _collapsed.Contains(sectionKey);
                 AddRow(new TreeRow
                 {
@@ -196,8 +204,8 @@ namespace TwitchDropsBot.WinForms
                     Depth = 0,
                     Expandable = true,
                     Collapsed = sectionCollapsed,
-                    Section = section,
-                    Title = SectionTitle(section),
+                    SectionKey = group.Key,
+                    Title = PulseText.T(group.TitleKey),
                     Count = sectionItems.Count,
                     Height = 40f
                 });
@@ -216,7 +224,7 @@ namespace TwitchDropsBot.WinForms
                         Depth = 1,
                         Expandable = true,
                         Collapsed = gameCollapsed,
-                        Section = section,
+                        SectionKey = group.Key,
                         GameName = game.Key,
                         ImageUrl = gameItems.Select(i => i.GameImageUrl).FirstOrDefault(u => !string.IsNullOrWhiteSpace(u)),
                         Title = game.Key,
@@ -238,7 +246,7 @@ namespace TwitchDropsBot.WinForms
                             Depth = 2,
                             Expandable = true,
                             Collapsed = campaignCollapsed,
-                            Section = section,
+                            SectionKey = group.Key,
                             GameName = game.Key,
                             CampaignName = campaign.Key,
                             Title = campaign.Key,
@@ -252,12 +260,12 @@ namespace TwitchDropsBot.WinForms
                         {
                             AddRow(new TreeRow
                             {
-                                Key = "item:" + item.Id + ":" + item.Section,
+                                Key = "item:" + item.Id + ":" + group.Key,
                                 ParentKey = campaignKey,
                                 Depth = 3,
                                 IsReward = true,
                                 Item = item,
-                                Section = section,
+                                SectionKey = group.Key,
                                 Title = item.Name,
                                 ImageUrl = item.ImageUrl ?? item.GameImageUrl,
                                 Height = 64f
@@ -284,19 +292,10 @@ namespace TwitchDropsBot.WinForms
         {
             return _filter switch
             {
-                "progress" => item.Section == InventoryViewSection.InProgress,
-                "earned" => item.Section == InventoryViewSection.Earned,
+                "progress" => InventoryViewFilter.IsInProgress(item),
+                "ready" => InventoryViewFilter.IsReadyToClaim(item),
+                "earned" => InventoryViewFilter.IsEarnedOrClaimed(item),
                 _ => true
-            };
-        }
-
-        private static string SectionTitle(InventoryViewSection section)
-        {
-            return section switch
-            {
-                InventoryViewSection.InProgress => PulseText.T("inv.section.progress"),
-                InventoryViewSection.Earned => PulseText.T("inv.section.earned"),
-                _ => PulseText.T("inv.section.events")
             };
         }
 
@@ -330,8 +329,9 @@ namespace TwitchDropsBot.WinForms
             foreach (var (key, keyText, count) in new[]
             {
                 ("all", "inv.filter.all", _itemsByLogin.TryGetValue(_selectedLogin, out var all) ? all.Count : 0),
-                ("progress", "inv.filter.progress", _itemsByLogin.TryGetValue(_selectedLogin, out var all2) ? all2.Count(i => i.Section == InventoryViewSection.InProgress) : 0),
-                ("earned", "inv.filter.earned", _itemsByLogin.TryGetValue(_selectedLogin, out var all3) ? all3.Count(i => i.Section == InventoryViewSection.Earned) : 0)
+                ("progress", "inv.filter.progress", _itemsByLogin.TryGetValue(_selectedLogin, out var all2) ? all2.Count(InventoryViewFilter.IsInProgress) : 0),
+                ("ready", "inv.filter.ready", _itemsByLogin.TryGetValue(_selectedLogin, out var all4) ? all4.Count(InventoryViewFilter.IsReadyToClaim) : 0),
+                ("earned", "inv.filter.earned", _itemsByLogin.TryGetValue(_selectedLogin, out var all3) ? all3.Count(InventoryViewFilter.IsEarnedOrClaimed) : 0)
             })
             {
                 var label = PulseText.T(keyText);
@@ -596,6 +596,13 @@ namespace TwitchDropsBot.WinForms
                 PulseDraw.Bar(g, new RectangleF(box.X + 14, box.Y + 78, box.Width - 28, 8), frac, p.Amber);
                 cy += 112f;
             }
+            else if (InventoryViewFilter.IsReadyToClaim(item))
+            {
+                var box = new RectangleF(x, cy, rect.Width - 32, 58f);
+                PulseDraw.FillStrokeRound(g, box, 13f, p.InputBg, p.Border);
+                PulseDraw.Text(g, PulseText.T("inv.chip.ready"), PulseTheme.Display(10.5f, FontStyle.Bold), p.Success, new RectangleF(box.X + 14, box.Y + 14, box.Width - 28, 26), StringAlignment.Near);
+                cy += 70f;
+            }
             else if (item.IsClaimed || item.Section == InventoryViewSection.Earned)
             {
                 var box = new RectangleF(x, cy, rect.Width - 32, 74f);
@@ -628,7 +635,8 @@ namespace TwitchDropsBot.WinForms
                 var note = new RectangleF(x, noteY, rect.Width - 32, Math.Min(90f, rect.Bottom - noteY - 14f));
                 PulseDraw.FillStrokeRound(g, note, 12f, p.IsDark ? PulseTheme.Soft(Color.White, 8) : PulseTheme.Soft(p.Brand, 10), p.Border);
                 PulseIcons.Draw(g, PulseIcon.Info, new RectangleF(note.X + 11, note.Y + 14, 15, 15), p.BrandText, 1.7f);
-                var text = earned ? PulseText.T("inv.note.claimed") : PulseText.T("inv.note.autoclaim");
+                var noteClaimed = item.IsClaimed || (item.Section == InventoryViewSection.Earned && !InventoryViewFilter.IsReadyToClaim(item));
+                var text = noteClaimed ? PulseText.T("inv.note.claimed") : PulseText.T("inv.note.autoclaim");
                 PulseDraw.Text(g, text, PulseTheme.Text(8.1f), p.Text2, new RectangleF(note.X + 34, note.Y + 10, note.Width - 46, note.Height - 20), StringAlignment.Near, wrap: true);
             }
         }
@@ -636,10 +644,12 @@ namespace TwitchDropsBot.WinForms
         private static (string Label, Color Fg, Color Base) StatusOf(InventoryViewItem item)
         {
             var p = P;
-            if (item.IsClaimed || item.Section == InventoryViewSection.Earned)
+            if (item.IsClaimed)
                 return (PulseText.T("inv.chip.claimed"), p.Success, p.Success);
-            if (string.Equals(item.StatusText, "Ready to claim", StringComparison.OrdinalIgnoreCase))
+            if (InventoryViewFilter.IsReadyToClaim(item))
                 return (PulseText.T("inv.chip.ready"), p.Success, p.Success);
+            if (item.Section == InventoryViewSection.Earned)
+                return (PulseText.T("inv.chip.claimed"), p.Success, p.Success);
             if (item.Section == InventoryViewSection.GameEvents)
                 return (item.StatusText, p.BlueText, p.Blue);
             if (item.IsCampaignLevel)
@@ -741,9 +751,10 @@ namespace TwitchDropsBot.WinForms
                 if (hit == "collapseAll")
                 {
                     _collapsed.Clear();
-                    _collapsed.Add("sec:" + InventoryViewSection.InProgress);
-                    _collapsed.Add("sec:" + InventoryViewSection.Earned);
-                    _collapsed.Add("sec:" + InventoryViewSection.GameEvents);
+                    _collapsed.Add("sec:progress");
+                    _collapsed.Add("sec:ready");
+                    _collapsed.Add("sec:earned");
+                    _collapsed.Add("sec:events");
                     _treeScroll = 0;
                     RebuildRows();
                     return;

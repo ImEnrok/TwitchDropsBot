@@ -13,7 +13,8 @@ public class InventoryViewFilterTests
         int currentMinutes = 0,
         int requiredMinutes = 0,
         bool isClaimed = false,
-        bool isCampaignLevel = false) => new()
+        bool isCampaignLevel = false,
+        string statusText = "") => new()
     {
         Id = id,
         Section = section,
@@ -23,7 +24,8 @@ public class InventoryViewFilterTests
         CurrentMinutes = currentMinutes,
         RequiredMinutes = requiredMinutes,
         IsClaimed = isClaimed,
-        IsCampaignLevel = isCampaignLevel
+        IsCampaignLevel = isCampaignLevel,
+        StatusText = statusText
     };
 
     [Fact]
@@ -70,6 +72,65 @@ public class InventoryViewFilterTests
         var result = InventoryViewFilter.Apply(items, null, InventoryStatusFilter.InProgress);
 
         Assert.Equal(new[] { "in-progress-unclaimed", "campaign-level" }, result.Select(item => item.Id));
+    }
+
+    [Fact]
+    public void Apply_FilterInProgress_ExcludesReadyToClaimItems()
+    {
+        var items = new[]
+        {
+            Item("partial", currentMinutes: 10, requiredMinutes: 30),
+            Item("ready-by-minutes", currentMinutes: 30, requiredMinutes: 30),
+            Item("ready-by-status", statusText: "Ready to claim"),
+            Item("claimed", currentMinutes: 30, requiredMinutes: 30, isClaimed: true)
+        };
+
+        var result = InventoryViewFilter.Apply(items, null, InventoryStatusFilter.InProgress);
+
+        Assert.Equal(new[] { "partial" }, result.Select(item => item.Id));
+    }
+
+    [Fact]
+    public void Apply_FilterReadyToClaim_IncludesEarnedSectionUnclaimedItem()
+    {
+        var items = new[]
+        {
+            Item("in-progress-ready", currentMinutes: 30, requiredMinutes: 30),
+            Item("earned-ready", section: InventoryViewSection.Earned, statusText: "Ready to claim"),
+            Item("earned-claimed", section: InventoryViewSection.Earned, isClaimed: true, statusText: "Claimed")
+        };
+
+        var result = InventoryViewFilter.Apply(items, null, InventoryStatusFilter.ReadyToClaim);
+
+        Assert.Equal(new[] { "in-progress-ready", "earned-ready" }, result.Select(item => item.Id));
+    }
+
+    [Fact]
+    public void Helpers_ClassifyReadyInProgressAndEarnedItems()
+    {
+        var partial = Item("partial", currentMinutes: 10, requiredMinutes: 30);
+        var readyByMinutes = Item("ready-minutes", currentMinutes: 30, requiredMinutes: 30);
+        var readyByStatus = Item("ready-status", section: InventoryViewSection.Earned, statusText: "Ready to claim");
+        var claimedInProgress = Item("claimed-progress", currentMinutes: 30, requiredMinutes: 30, isClaimed: true, statusText: "Claimed");
+        var earnedClaimed = Item("earned-claimed", section: InventoryViewSection.Earned, isClaimed: true, statusText: "Claimed");
+        var gameEvent = Item("event", section: InventoryViewSection.GameEvents, statusText: "Connected");
+
+        Assert.True(InventoryViewFilter.IsInProgress(partial));
+        Assert.False(InventoryViewFilter.IsInProgress(readyByMinutes));
+        Assert.False(InventoryViewFilter.IsInProgress(readyByStatus));
+        Assert.False(InventoryViewFilter.IsInProgress(claimedInProgress));
+
+        Assert.True(InventoryViewFilter.IsReadyToClaim(readyByMinutes));
+        Assert.True(InventoryViewFilter.IsReadyToClaim(readyByStatus));
+        Assert.False(InventoryViewFilter.IsReadyToClaim(partial));
+        Assert.False(InventoryViewFilter.IsReadyToClaim(claimedInProgress));
+        Assert.False(InventoryViewFilter.IsReadyToClaim(gameEvent));
+
+        Assert.True(InventoryViewFilter.IsEarnedOrClaimed(claimedInProgress));
+        Assert.True(InventoryViewFilter.IsEarnedOrClaimed(earnedClaimed));
+        Assert.False(InventoryViewFilter.IsEarnedOrClaimed(readyByStatus));
+        Assert.False(InventoryViewFilter.IsEarnedOrClaimed(partial));
+        Assert.False(InventoryViewFilter.IsEarnedOrClaimed(gameEvent));
     }
 
     [Fact]

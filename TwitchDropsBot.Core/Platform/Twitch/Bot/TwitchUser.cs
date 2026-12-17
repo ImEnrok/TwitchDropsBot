@@ -502,6 +502,10 @@ public class TwitchUser : BotUser
     {
         WatchManager.Close();
         Status = BotStatus.Idle;
+        CurrentCampaign = null;
+        CurrentTimeBasedDrop = null;
+        CurrentBroadcaster = null;
+        CurrentDropCurrentSession = null;
         CurrentMinutesWatched = null;
         RequiredMinutesWatched = null;
         // Keep the last cycle's campaign notes so skipped-campaign reasons remain visible while idle;

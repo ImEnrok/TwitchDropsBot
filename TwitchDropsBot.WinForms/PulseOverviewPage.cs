@@ -595,7 +595,10 @@ namespace TwitchDropsBot.WinForms
                     return PulseText.T("card.auth");
                 case BotStatus.Error:
                     var err = string.IsNullOrWhiteSpace(vm.LastError) ? vm.StatusMessage : vm.LastError;
-                    return PulseText.T("card.error", Truncate(err, 90));
+                    var retryHint = FormatRetryHint(vm.RetryAtUtc);
+                    return string.IsNullOrWhiteSpace(retryHint)
+                        ? PulseText.T("card.error", Truncate(err, 90))
+                        : PulseText.T("card.error.retry", Truncate(err, 72), retryHint);
                 case BotStatus.Idle:
                     var reason = LocalizationService.IdleReason(vm.IdleReason);
                     if (string.IsNullOrWhiteSpace(reason))
@@ -604,6 +607,18 @@ namespace TwitchDropsBot.WinForms
                 default:
                     return string.Empty;
             }
+        }
+
+        private static string FormatRetryHint(DateTime? retryAtUtc)
+        {
+            if (!retryAtUtc.HasValue)
+                return string.Empty;
+            var remaining = retryAtUtc.Value - DateTime.UtcNow;
+            if (remaining <= TimeSpan.Zero)
+                return PulseText.T("retry.soon");
+            if (remaining.TotalMinutes >= 1)
+                return PulseText.T("retry.min", Math.Max(1, (int)Math.Ceiling(remaining.TotalMinutes)));
+            return PulseText.T("retry.sec", Math.Max(1, (int)Math.Ceiling(remaining.TotalSeconds)));
         }
 
         private static string Truncate(string? value, int max)

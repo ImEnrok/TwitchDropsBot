@@ -46,14 +46,39 @@ public static class InventoryViewFilter
         return result;
     }
 
+    public static bool IsReadyToClaim(InventoryViewItem? item)
+    {
+        if (item is null || item.IsClaimed || item.Section == InventoryViewSection.GameEvents)
+        {
+            return false;
+        }
+
+        return string.Equals(item.StatusText, "Ready to claim", StringComparison.OrdinalIgnoreCase)
+            || (item.RequiredMinutes > 0 && item.CurrentMinutes >= item.RequiredMinutes);
+    }
+
+    public static bool IsInProgress(InventoryViewItem? item)
+    {
+        return item is not null
+            && item.Section == InventoryViewSection.InProgress
+            && !item.IsClaimed
+            && !IsReadyToClaim(item);
+    }
+
+    public static bool IsEarnedOrClaimed(InventoryViewItem? item)
+    {
+        return item is not null
+            && item.Section != InventoryViewSection.GameEvents
+            && !IsReadyToClaim(item)
+            && (item.Section == InventoryViewSection.Earned || item.IsClaimed);
+    }
+
     private static bool MatchesFilter(InventoryViewItem item, InventoryStatusFilter filter)
     {
         return filter switch
         {
-            InventoryStatusFilter.InProgress => item.Section == InventoryViewSection.InProgress && !item.IsClaimed,
-            InventoryStatusFilter.ReadyToClaim => !item.IsClaimed
-                && item.RequiredMinutes > 0
-                && item.CurrentMinutes >= item.RequiredMinutes,
+            InventoryStatusFilter.InProgress => IsInProgress(item),
+            InventoryStatusFilter.ReadyToClaim => IsReadyToClaim(item),
             InventoryStatusFilter.Claimed => item.IsClaimed,
             InventoryStatusFilter.Earned => item.Section == InventoryViewSection.Earned,
             _ => true

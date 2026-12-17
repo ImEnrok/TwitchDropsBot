@@ -38,6 +38,7 @@ namespace TwitchDropsBot.WinForms
         public BotIdleReason IdleReason { get; init; }
         public string? StatusMessage { get; init; }
         public string? LastError { get; init; }
+        public DateTime? RetryAtUtc { get; init; }
         public DateTime? PausedUntilUtc { get; init; }
         public string GameName { get; init; } = string.Empty;
         public string CampaignName { get; init; } = string.Empty;
