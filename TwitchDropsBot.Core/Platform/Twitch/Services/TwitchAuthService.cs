@@ -57,14 +57,16 @@ public class TwitchAuthService
         try
         {
             using var document = JsonDocument.Parse(responseBody);
-            if (document.RootElement.ValueKind != JsonValueKind.Object ||
-                !document.RootElement.TryGetProperty("error", out var errorElement) ||
-                errorElement.ValueKind != JsonValueKind.String)
+            if (document.RootElement.ValueKind != JsonValueKind.Object)
             {
                 return DeviceTokenResponseKind.Error;
             }
 
-            var error = errorElement.GetString();
+            // Twitch currently returns some device-flow errors as
+            // {"status":400,"message":"authorization_pending"} instead of the OAuth
+            // {"error":"authorization_pending"} shape. Accept both, preferring "error".
+            var error = TryGetErrorCode(document.RootElement, "error")
+                ?? TryGetErrorCode(document.RootElement, "message");
             if (string.IsNullOrWhiteSpace(error))
             {
                 return DeviceTokenResponseKind.Error;
@@ -83,6 +85,17 @@ public class TwitchAuthService
         {
             return DeviceTokenResponseKind.Error;
         }
+    }
+
+    private static string? TryGetErrorCode(JsonElement root, string propertyName)
+    {
+        if (root.TryGetProperty(propertyName, out var element) &&
+            element.ValueKind == JsonValueKind.String)
+        {
+            return element.GetString();
+        }
+
+        return null;
     }
 
     public static (int ExpiresInSeconds, int IntervalSeconds) ReadDeviceCodePollingOptions(JsonElement deviceCodeResponse)

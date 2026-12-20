@@ -76,6 +76,30 @@ public class TwitchAuthResponseTests
         Assert.Equal(expected, TwitchAuthService.ClassifyDeviceTokenResponse(HttpStatusCode.BadRequest, body));
     }
 
+    [Theory]
+    [InlineData("authorization_pending", DeviceTokenResponseKind.Pending)]
+    [InlineData("slow_down", DeviceTokenResponseKind.SlowDown)]
+    [InlineData("expired_token", DeviceTokenResponseKind.Expired)]
+    [InlineData("access_denied", DeviceTokenResponseKind.AccessDenied)]
+    public void Classify_KnownOAuthFailureInMessageField_ReturnsExpectedOutcome(string error, DeviceTokenResponseKind expected)
+    {
+        var body = $"{{\"status\":400,\"message\":\"{error}\"}}";
+
+        Assert.Equal(expected, TwitchAuthService.ClassifyDeviceTokenResponse(HttpStatusCode.BadRequest, body));
+    }
+
+    [Theory]
+    [InlineData("invalid_request")]
+    [InlineData("")]
+    [InlineData(123)]
+    public void Classify_UnknownOrInvalidMessageField_ReturnsError(object message)
+    {
+        var body = $"{{\"status\":400,\"message\":{JsonSerializer.Serialize(message)}}}";
+
+        Assert.Equal(DeviceTokenResponseKind.Error,
+            TwitchAuthService.ClassifyDeviceTokenResponse(HttpStatusCode.BadRequest, body));
+    }
+
     [Fact]
     public void Classify_OtherOAuthError_ReturnsError()
     {
