@@ -1,4 +1,4 @@
-![Twitch Drops Bot 1.4.0](docs/social-preview.png)
+![Twitch Drops Bot 1.4.1](docs/social-preview.png)
 
 # Twitch Drops Bot
 
@@ -13,6 +13,11 @@
 
 ![Twitch Drops Bot live console](docs/screenshots/live_en.png)
 
+## What is new in 1.4.1
+
+- **Device flow login fixed**: Twitch returns the pending response as `{"status":400,"message":"authorization_pending"}`. The parser now reads both the `error` and `message` fields, so the first login poll is no longer treated as an unexpected OAuth error and login completes normally.
+- **Core tests**: 923 automated tests, including device flow response parsing.
+
 ## What is new in 1.4.0
 
 - **Pulse live console UI**: a rebuilt WinForms interface with six sections (Live, Inventory, Rewards, Journal, Accounts, Settings), a dark and light theme, larger readable fonts and real drop and game artwork.
@@ -25,7 +30,6 @@
 - **Account avatars**: Twitch profile pictures are shown on Live, Accounts and Inventory account chips.
 - **About page**: author, version, release date, update check and the official stream-watching seal.
 - **Safer updater**: update downloads validate every redirect target, verify SHA-256 when the release provides `SHA256SUMS.txt`, and clean up the temporary update folder after applying.
-- **Core tests**: 906 automated tests.
 
 ## Why this build still works
 
@@ -76,7 +80,7 @@ Twitch changes its backend regularly, and older drop bots stop counting watch ti
 
 ### Windows (recommended)
 
-1. Open [Releases](https://github.com/ImEnrok/TwitchDropsBot/releases/latest) and download `TwitchDropsBot-WinForms-win-x64-1.4.0.zip`.
+1. Open [Releases](https://github.com/ImEnrok/TwitchDropsBot/releases/latest) and download `TwitchDropsBot-WinForms-win-x64-1.4.1.zip`.
 2. Extract the archive and run `TwitchDropsBot.WinForms.exe`.
 3. Click **Add account**, open `https://www.twitch.tv/activate` and enter the device code. Keep the window open until the account is added.
 4. Add your favourite games in **Live > Favourite games > Edit** or **Accounts > Favourite games > Edit**.
